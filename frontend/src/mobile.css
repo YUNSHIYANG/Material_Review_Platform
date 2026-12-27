@@ -1,0 +1,181 @@
+body { margin: 0; }
+.login-card .el-button + .el-button { margin-left: 0; }
+.wall-card .comment, .el-descriptions .el-descriptions__content { overflow-wrap: anywhere; }
+.el-descriptions .el-button.is-link {
+  white-space: normal;
+  text-align: left;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.el-descriptions .el-button > span { min-width: 0; }
+
+@media (max-width: 1000px) {
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-text-size-adjust: 100%;
+    --el-component-size: 44px;
+    --el-component-size-small: 40px;
+    --el-component-size-large: 46px;
+  }
+
+  /* 登录、抽屉和弹窗在横屏和软键盘弹出时仍能滚动。 */
+  #app .login-page {
+    height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
+    box-sizing: border-box;
+    padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+             max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  }
+  #app .login-card { max-width: 100%; padding: 8px; }
+
+  .el-drawer.navigation {
+    --el-drawer-bg-color: #001529;
+    --el-text-color-primary: white;
+    background: #001529;
+    color: white;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  .navigation .el-drawer__header { margin: 0; padding: 8px 12px 0 20px; color: white; }
+  .navigation .el-drawer__close-btn { width: 44px; height: 44px; color: white; }
+  .navigation .el-drawer__body { padding: 0; }
+  .navigation .el-menu-item { height: 48px; }
+
+  .el-overlay .el-dialog {
+    max-width: calc(100% - 24px);
+    margin: max(12px, env(safe-area-inset-top)) auto max(12px, env(safe-area-inset-bottom));
+  }
+  .el-overlay .el-message-box, body .el-message, body .el-popper {
+    max-width: calc(100vw - 24px);
+    overflow-wrap: anywhere;
+  }
+  .el-message-box .el-message-box__btns { gap: 8px; flex-wrap: wrap; }
+  .el-message-box__btns .el-button + .el-button { margin: 0; }
+  .el-message-box .el-message-box__message { word-break: break-word; }
+
+  /* 统一触控区域，输入框字号避免 iOS 聚焦时放大页面。 */
+  body .el-button { min-height: 44px; }
+  body .el-button--small { min-height: 40px; font-size: 14px; }
+  body .el-button.is-link {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+    line-height: 1.5;
+  }
+  .el-button > span { min-width: 0; }
+  body .el-input__inner, body .el-textarea__inner, body .el-select__input { font-size: 16px; }
+  body .el-input__wrapper, body .el-select .el-select__wrapper {
+    min-height: 42px;
+    box-sizing: border-box;
+    font-size: 15px;
+  }
+  body .el-select-dropdown__item { height: 44px; line-height: 44px; }
+  .el-form .el-form-item { display: block; margin-bottom: 16px; }
+  .el-form .el-form-item__label {
+    width: auto !important;
+    height: auto;
+    line-height: 1.6;
+    margin-bottom: 6px;
+    font-weight: 500;
+    justify-content: flex-start;
+  }
+  .el-form .el-form-item__content { margin-left: 0 !important; min-width: 0; }
+  .el-form-item__content > .el-button:not(.is-link) { flex: 1 1 0; }
+  .el-form .el-form-item:last-child { margin-bottom: 0; }
+  .el-form .el-input-number { width: min(180px, 60%); }
+  .el-form .el-input-number__increase, .el-form .el-input-number__decrease {
+    width: 40px;
+    line-height: 42px;
+  }
+  .el-form .el-input-number .el-input__wrapper { padding: 0 40px; }
+  .el-form .range { margin-left: 8px; }
+  .el-form .el-radio-group {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+  }
+  .el-form .el-radio-button .el-radio-button__inner {
+    width: 100%;
+    border: 1px solid var(--el-border-color);
+    box-shadow: none;
+    border-radius: 6px;
+  }
+  .el-radio-group .el-radio-button__inner {
+    min-height: 42px;
+    padding: 13px 6px;
+    font-size: 14px;
+  }
+
+  /* 窄屏卡片、详情与审核表单 */
+  #app .el-card {
+    --el-card-padding: 14px;
+    border-radius: 12px;
+    box-shadow: 0 2px 8px #1e40630a;
+    overflow-wrap: anywhere;
+  }
+  #app .el-card__header { padding: 14px; }
+  .el-card .head { flex-wrap: wrap; gap: 12px; }
+  .el-card .actions { flex-wrap: wrap; gap: 8px; }
+  .actions .el-button { flex: 1 1 100px; margin: 0; }
+  .actions .withdraw-hint { order: -1; width: 100%; }
+  .el-card .file-name { width: 100%; line-height: 1.6; }
+  .file-name .el-button { display: flex; }
+  .el-card .el-upload-dragger { padding: 16px 8px; }
+  .el-card .el-alert__content { min-width: 0; }
+  .el-card .el-alert__description { line-height: 1.65; }
+  .el-card .el-tag--small { font-size: 13px; height: 24px; }
+  .el-card .el-tag--success { color: #327419; }
+  .el-card .el-tag--warning { color: #8a5305; }
+  .el-card .el-tag--danger, .el-card .el-button--danger.is-link { color: #bf3333; }
+  .el-card .el-tag--info { color: #515965; }
+  .el-card .el-button--primary.is-link { color: #175fb4; }
+  .el-card .el-descriptions__table { table-layout: fixed; }
+  .el-card .el-descriptions__label { width: 34%; }
+  .el-card .el-descriptions__table .el-descriptions__cell {
+    padding: 8px;
+    font-size: 14px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  .el-card .el-divider--horizontal:not(:empty) {
+    height: auto;
+    margin: 18px 0 12px;
+    border: none;
+  }
+  .el-card .el-divider__text {
+    position: static;
+    transform: none;
+    border-left: 3px solid var(--el-color-primary);
+    padding: 0 8px;
+    white-space: normal;
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .el-card .el-timeline { padding-left: 4px; }
+  .el-card .comment, .el-card .hint, .el-card .tip { line-height: 1.6; }
+
+  /* 超管筛选和批量操作 */
+  .head .user-tools, .head .tools {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .head .tools { grid-template-columns: minmax(0, 1fr) auto; }
+  .el-card .head > .tools, .el-card .head > .user-tools { flex-basis: 100%; }
+  .head .user-tools .el-radio-group {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: nowrap;
+  }
+  .user-tools .el-radio-button { flex: auto; }
+  .user-tools .el-radio-button__inner { width: 100%; padding-inline: 3px; font-size: 13px; }
+  .user-tools .el-upload, .user-tools .el-button { width: 100%; }
+  .head .tools .el-button, .head .user-tools > .el-button { margin-left: 0; }
+  .head .tools .el-input, .head .tools .el-select {
+    width: 100% !important;
+    grid-column: 1 / -1;
+  }
+}

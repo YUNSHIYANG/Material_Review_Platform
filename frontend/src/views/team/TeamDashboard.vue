@@ -7,34 +7,32 @@
       </div>
     </template>
 
-    <el-table :data="list" v-loading="loading">
-      <el-table-column prop="submit_round" label="提交序号" width="90">
-        <template #default="{ row }">第 {{ row.submit_round }} 次提交</template>
-      </el-table-column>
-      <el-table-column label="提交时间">
-        <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
-      </el-table-column>
-      <el-table-column label="状态" width="120">
-        <template #default="{ row }">
-          <el-tag :type="statusTagType(row.status)">{{ row.user_status }}</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column label="附件">
-        <template #default="{ row }">
-          <el-button link type="primary" @click="download(row.id, row.file_stored_name)">{{ row.file_stored_name }}</el-button>
-        </template>
-      </el-table-column>
-      <el-table-column label="操作" width="200">
-        <template #default="{ row }">
-          <el-button link type="primary" @click="$router.push(`/team/submissions/${row.id}`)">查看详情</el-button>
-          <el-button v-if="row.can_withdraw" link type="danger" @click="onWithdraw(row)">撤回</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
+    <RecordTable :data="list" v-loading="loading" title-key="submit_round" badge="status"
+      :columns="[
+        { prop: 'submit_round', label: '提交序号', width: 90 },
+        { prop: 'created_at', label: '提交时间' },
+        { prop: 'status', label: '状态', width: 120 },
+        { prop: 'file_stored_name', label: '附件' },
+        { prop: 'actions', label: '操作', width: 200 },
+      ]">
+      <template #submit_round="{ row }">第 {{ row.submit_round }} 次提交</template>
+      <template #created_at="{ row }">{{ formatTime(row.created_at) }}</template>
+      <template #status="{ row }">
+        <el-tag :type="statusTagType(row.status)">{{ row.user_status }}</el-tag>
+      </template>
+      <template #file_stored_name="{ row }">
+        <el-button link type="primary" @click="download(row.id, row.file_stored_name)">{{ row.file_stored_name }}</el-button>
+      </template>
+      <template #actions="{ row }">
+        <el-button link type="primary" @click="$router.push(`/team/submissions/${row.id}`)">查看详情</el-button>
+        <el-button v-if="row.can_withdraw" link type="danger" @click="onWithdraw(row)">撤回</el-button>
+      </template>
+    </RecordTable>
   </el-card>
 </template>
 
 <script setup lang="ts">
+import RecordTable from '@/components/RecordTable.vue'
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http from '@/api'
@@ -64,13 +62,14 @@ async function download(id: number, name: string) {
 }
 
 async function onWithdraw(row: any) {
-  await ElMessageBox.confirm(
+  const confirmed = await ElMessageBox.confirm(
     row.status === 'passed'
       ? '确认撤回本次提交吗？撤回后需重新提交材料并重走审核流程，原有审核意见将作废但会留档。'
       : '确认撤回本次提交吗？已完成的审核意见将作废但会留档。',
     '撤回确认',
     { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' },
-  )
+  ).then(() => true, () => false)
+  if (!confirmed) return
   await http.post(`/team/submissions/${row.id}/withdraw`, { version: row.version })
   ElMessage.success('已撤回')
   load()

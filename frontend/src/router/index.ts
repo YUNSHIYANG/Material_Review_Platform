@@ -53,23 +53,10 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   const auth = useAuthStore()
+  if (!auth.initialized) await auth.fetchMe()
+  if (!auth.user) return to.path === '/login' ? true : '/login'
   if (to.path === '/login') {
-    if (auth.isLoggedIn) {
-      if (!auth.user) {
-        // 有 token 但用户信息未加载：先校验 token，有效则进入对应首页，无效则清理并显示登录页
-        const me = await auth.fetchMe()
-        if (me) return roleHome[me.role] || '/'
-        auth.logout()
-      } else {
-        return roleHome[auth.role] || '/'
-      }
-    }
-    return true
-  }
-  if (!auth.isLoggedIn) return '/login'
-  if (!auth.user) {
-    const me = await auth.fetchMe()
-    if (!me) return '/login'
+    return auth.user.need_password_change ? '/change-password' : roleHome[auth.role] || '/'
   }
   if (to.path !== '/change-password' && auth.user?.need_password_change) {
     return '/change-password'

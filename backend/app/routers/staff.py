@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from ..audit import write_audit
 from ..database import get_db
 from ..deps import require_role
 from ..email_service import dispatch_emails
@@ -34,9 +35,9 @@ def _my_review(db: Session, submission_id: int, reviewer_id: int) -> StaffReview
 
 
 @router.get("/todos")
-def todos(db: Session = Depends(get_db), reviewer: User = Depends(require_role("staff"))):
+def todos(sort: str = "asc", db: Session = Depends(get_db), reviewer: User = Depends(require_role("staff"))):
     now = utcnow()
-    rows = (
+    q = (
         db.query(StaffReview, Submission)
         .join(Submission, StaffReview.submission_id == Submission.id)
         .filter(
@@ -47,11 +48,13 @@ def todos(db: Session = Depends(get_db), reviewer: User = Depends(require_role("
             (StaffReview.submitted_at.is_(None) | StaffReview.is_withdrawn.is_(True)),
             Submission.status.in_(("first_reviewing", "admin_reviewing")),
         )
-        .order_by(StaffReview.personal_deadline.asc())
-        .all()
     )
+    if sort == "desc":
+        q = q.order_by(Submission.created_at.desc(), Submission.id.desc())
+    else:
+        q = q.order_by(Submission.created_at.asc(), Submission.id.asc())
     result = []
-    for sr, sub in rows:
+    for sr, sub in q.all():
         result.append(
             {
                 "submission_id": sub.id,
@@ -104,6 +107,8 @@ def review(
         if sub is None:
             raise HTTPException(status_code=404, detail="工单不存在")
         tasks = submit_staff_review(db, sub, reviewer, body.result, body.comment, body.version)
+        write_audit(db, reviewer.id, "FIRST_REVIEW", target_submission_id=sub.id,
+                    remark="初审通过" if body.result else "初审不通过")
         db.commit()
     dispatch_emails(db, tasks)
     return {"message": "意见提交成功，已返回待办列表"}
@@ -118,5 +123,6 @@ def withdraw_review(
         if sub is None:
             raise HTTPException(status_code=404, detail="工单不存在")
         result = withdraw_staff_review(db, sub, reviewer)
+        write_audit(db, reviewer.id, "WITHDRAW_REVIEW", target_submission_id=sub.id, remark="撤回初审意见")
         db.commit()
     return result

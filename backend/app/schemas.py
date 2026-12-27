@@ -1,8 +1,8 @@
 """Pydantic 请求/响应模型。"""
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class LoginIn(BaseModel):
@@ -11,7 +11,7 @@ class LoginIn(BaseModel):
 
 
 class LoginOut(BaseModel):
-    access_token: str
+    access_token: str | None = None
     token_type: str = "bearer"
     role: str
     username: str
@@ -26,7 +26,7 @@ class ChangePasswordIn(BaseModel):
 
 class UserIn(BaseModel):
     username: str
-    role: str  # team / staff / admin / super_admin
+    role: Literal["team", "staff", "admin", "super_admin"]
     real_name: Optional[str] = None
     student_id: Optional[str] = None
     email: Optional[str] = None
@@ -38,7 +38,7 @@ class UserIn(BaseModel):
 
 class UserUpdate(UserIn):
     username: Optional[str] = None
-    role: Optional[str] = None
+    role: Literal["team", "staff", "admin", "super_admin"] | None = None
 
 
 class ConfirmAction(BaseModel):
@@ -73,6 +73,8 @@ class ReturnPassedIn(BaseModel):
 
 
 class ConfigUpdateIn(BaseModel):
+    max_file_size_mb: int | None = Field(default=None, strict=True, ge=1, le=2048)
+    first_review_count: int | None = Field(default=None, strict=True, ge=1, le=20)
     timeout_hours: Optional[int] = None
     cycle_threshold: Optional[int] = None
     global_reassign_threshold: Optional[int] = None

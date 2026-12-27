@@ -1,11 +1,12 @@
 """测试基座：SQLite 内存库 + 禁用 Redis/SMTP，直接使用业务函数做单元测试。"""
 import os
 
-os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
-os.environ.setdefault("REDIS_URL", "")
-os.environ.setdefault("AUTO_CREATE_TABLES", "false")
+os.environ["APP_ENV"] = "development"
+os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+os.environ["REDIS_URL"] = ""
+os.environ["AUTO_CREATE_TABLES"] = "false"
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-jwt-sha256-0123456789abcdef")
-os.environ.setdefault("SMTP_HOST", "")
+os.environ["SMTP_HOST"] = ""
 os.environ.setdefault("UPLOAD_DIR", "test_uploads")
 
 import pytest

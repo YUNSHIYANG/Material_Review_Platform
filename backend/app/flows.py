@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 from sqlalchemy.orm import Session
 
-from .assignment import assign_admin_review
+from .assignment import assign_admin_review, is_team_collision
 from .audit import build_snapshot, write_audit
 from .config_store import get_effective_timeout
 from .counters import apply_timeout_penalty, decr_completed, decr_pending, incr_completed, incr_pending
@@ -71,8 +71,8 @@ def submit_staff_review(
         incr_completed(reviewer)
 
     tasks: list[dict] = []
-    if submission.status == "first_reviewing" and len(valid_opinions(submission)) >= 2:
-        # 两位均提交 → 进入终审（若为超管补审场景，需清空 skip 原因并重置计数器）
+    if submission.status == "first_reviewing" and len(valid_opinions(submission)) >= submission.required_reviewers:
+        # 初审意见已齐 → 进入终审（若为超管补审场景，需清空 skip 原因并重置计数器）
         if submission.first_review_skip_reason == "insufficient_staff":
             submission.first_review_skip_reason = None
             submission.cycle_count = 0
@@ -111,7 +111,7 @@ def withdraw_staff_review(db: Session, submission: Submission, reviewer: User) -
     sr.withdrawn_at = now
     sr.is_counted = False
 
-    if valid_before < 2:
+    if valid_before < submission.required_reviewers:
         # 场景A：可补时（仅撤回者本人 +3小时，消耗 delay_used 额度）
         remain = sr.personal_deadline - now
         if timedelta(0) < remain < timedelta(hours=3):
@@ -124,7 +124,7 @@ def withdraw_staff_review(db: Session, submission: Submission, reviewer: User) -
         else:
             message = "撤回成功，请在截止时间前重新提交"
     else:
-        # 场景B：两位均已提交，截止时间不再后移
+        # 场景B：初审意见已齐，截止时间不再后移
         message = "二审已完成，撤回后请尽快重新提交，超时将记为未审"
 
     submission.version += 1
@@ -449,8 +449,11 @@ def supplement_first_review(
         raise HTTPException(status_code=400, detail="仅初审员不足跳过的工单可补充初审")
     if submission.assigned_admin_id is not None:
         raise HTTPException(status_code=400, detail="该工单已派发终审管理员，无法补充初审")
-    if len(staff_ids) != 2 or len(set(staff_ids)) != 2:
-        raise HTTPException(status_code=400, detail="请指定2名不同的审核员")
+    if not submission.can_supplement:
+        raise HTTPException(status_code=400, detail="当前工单无法重复补充初审")
+    required = submission.required_reviewers
+    if len(staff_ids) != required or len(set(staff_ids)) != required:
+        raise HTTPException(status_code=400, detail=f"请指定{required}名不同的审核员")
 
     from .assignment import get_active_users
 
@@ -458,6 +461,8 @@ def supplement_first_review(
     picked = [staffs.get(i) for i in staff_ids]
     if any(p is None for p in picked):
         raise HTTPException(status_code=400, detail="所选审核员无效")
+    if any(is_team_collision(p, submission.team) for p in picked):
+        raise HTTPException(status_code=400, detail="所选审核员中有本团队成员，请重新选择")
 
     before = build_snapshot(db, submission)
     timeout_h = get_effective_timeout(db)

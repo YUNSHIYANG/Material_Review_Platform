@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from ..audit import write_audit
 from ..database import get_db
 from ..deps import require_role
 from ..email_service import dispatch_emails
@@ -16,7 +17,7 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 @router.get("/todos")
 def todos(
-    sort: str = "desc",
+    sort: str = "asc",
     db: Session = Depends(get_db),
     admin: User = Depends(require_role("admin")),
 ):
@@ -24,7 +25,10 @@ def todos(
     q = db.query(Submission).filter(
         Submission.status == "admin_reviewing", Submission.assigned_admin_id == admin.id
     )
-    q = q.order_by(Submission.created_at.desc()) if sort == "desc" else q.order_by(Submission.created_at.asc())
+    if sort == "desc":
+        q = q.order_by(Submission.created_at.desc(), Submission.id.desc())
+    else:
+        q = q.order_by(Submission.created_at.asc(), Submission.id.asc())
     result = []
     for sub in q.all():
         first_review_marker = None
@@ -33,9 +37,11 @@ def todos(
         elif sub.first_review_skip_reason == "insufficient_staff":
             first_review_marker = "人数不足跳过"
         else:
-            first_review_marker = (
-                sub.staff_reviews[-1].submitted_at.isoformat() if sub.staff_reviews and sub.staff_reviews[-1].submitted_at else None
+            completed = max(
+                (sr.submitted_at for sr in sub.staff_reviews if sr.submitted_at and not sr.is_withdrawn),
+                default=None,
             )
+            first_review_marker = completed.isoformat(timespec="seconds") if completed else None
         result.append(
             {
                 "submission_id": sub.id,
@@ -61,13 +67,13 @@ def detail(submission_id: int, db: Session = Depends(get_db), admin: User = Depe
     # 初审意见墙（真实姓名；被撤回意见完全隐藏）
     wall = []
     completed = 0
-    timed_out_name = None
+    timed_out_names = []
     for sr in sub.staff_reviews:
         if sr.is_withdrawn:
             wall.append({"reviewer_name": sr.reviewer.real_name, "hidden": True})
             continue
         if sr.is_timeout:
-            timed_out_name = sr.reviewer.real_name
+            timed_out_names.append(sr.reviewer.real_name or sr.reviewer.username)
             wall.append({"reviewer_name": sr.reviewer.real_name, "timeout": True})
             continue
         if sr.submitted_at:
@@ -81,13 +87,14 @@ def detail(submission_id: int, db: Session = Depends(get_db), admin: User = Depe
             }
         )
 
-    completion = "2/2"
+    completion = f"{completed}/{sub.required_reviewers}"
     if sub.first_review_skip_reason == "timeout":
-        completion = f"1/2（{timed_out_name} 超时未审）" if completed == 1 else "超时自动跳过"
+        reason = "、".join(timed_out_names)
+        completion += f"（{reason} 超时未审）" if reason else "（超时自动跳过）"
     elif sub.first_review_skip_reason == "insufficient_staff":
-        completion = "初审员不足，自动转终审"
-    elif completed < 2:
-        completion = f"{completed}/2"
+        completion = f"初审员不足{sub.required_reviewers}人，自动转终审"
+    elif sub.parent_submission_id and not wall:
+        completion = "补充提交，直接复核"
 
     # 历史驳回记录（关联追溯）
     parent_history = []
@@ -138,6 +145,8 @@ def review(
         if sub is None:
             raise HTTPException(status_code=404, detail="工单不存在")
         tasks = submit_admin_review(db, sub, admin, body.final_result, body.admin_comment, body.version)
+        write_audit(db, admin.id, "FINAL_REVIEW", target_submission_id=sub.id,
+                    remark="终审通过" if body.final_result else "终审驳回")
         db.commit()
     dispatch_emails(db, tasks)
     return {"message": "裁定成功，工单已终结"}

@@ -22,6 +22,14 @@ def set_config(db: Session, key: str, value, operator_id: int | None = None) -> 
     db.flush()
 
 
+def get_max_file_size_mb(db: Session) -> int:
+    return int(get_config(db, "max_file_size_mb", settings.max_file_size_mb))
+
+
+def get_first_review_count(db: Session) -> int:
+    return int(get_config(db, "first_review_count", settings.first_review_count))
+
+
 def get_effective_timeout(db: Session) -> int:
     return int(get_config(db, "timeout_hours", settings.timeout_hours) or settings.timeout_hours)
 
@@ -45,5 +53,8 @@ def get_effective_pending_multiplier(db: Session) -> float:
 
 
 def config_snapshot(db: Session) -> dict:
-    keys = ["timeout_hours", "cycle_threshold", "global_reassign_threshold", "assignment_pending_multiplier"]
+    keys = [
+        "max_file_size_mb", "first_review_count", "timeout_hours",
+        "cycle_threshold", "global_reassign_threshold", "assignment_pending_multiplier",
+    ]
     return {k: get_config(db, k, getattr(settings, k)) for k in keys}

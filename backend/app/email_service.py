@@ -108,7 +108,7 @@ def build_returned_email(submission: Submission, comment: str) -> dict:
 def build_insufficient_staff_alert(submission, candidates, excluded_sid, excluded_name) -> dict:
     """初审候选池不足告警（含排除明细）。"""
     detail = (
-        f"工单 #{submission.id} 初审候选池不足2人。候选池原始人数：{len(candidates) + len(excluded_sid) + len(excluded_name)}人；"
+        f"工单 #{submission.id} 初审候选池不足{submission.required_reviewers}人。候选池原始人数：{len(candidates) + len(excluded_sid) + len(excluded_name)}人；"
         f"被排除审核员（学工号匹配）：{_fmt(excluded_sid)}；"
         f"被排除审核员（姓名匹配）：{_fmt(excluded_name)}；"
         f"剩余候选池：{_fmt(candidates)}（仅{len(candidates)}人）。已自动跳转终审，请人工确认。"

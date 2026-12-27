@@ -6,35 +6,35 @@
         <el-button size="small" @click="load">刷新</el-button>
       </div>
     </template>
-    <el-table :data="list" v-loading="loading">
-      <el-table-column prop="id" label="#ID" width="60" />
-      <el-table-column prop="recipient" label="收件人" width="200" show-overflow-tooltip />
-      <el-table-column prop="subject" label="主题" min-width="340" show-overflow-tooltip />
-      <el-table-column label="状态" width="90">
-        <template #default="{ row }">
-          <el-tag :type="row.status === 'success' ? 'success' : row.status === 'pending' ? 'warning' : 'danger'" size="small">
-            {{ row.status }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column prop="retry_count" label="尝试次数" width="80" />
-      <el-table-column prop="submission_id" label="工单" width="70" />
-      <el-table-column label="创建/发送" width="200">
-        <template #default="{ row }">
-          <div>{{ formatTime(row.created_at) }}</div>
-          <div class="sub">{{ formatTime(row.sent_at) }}</div>
-        </template>
-      </el-table-column>
-      <el-table-column label="操作" width="90">
-        <template #default="{ row }">
-          <el-button v-if="row.status === 'failed'" link type="danger" @click="resend(row)">重发</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
+    <RecordTable :data="list" v-loading="loading" title-key="subject" badge="status"
+      :columns="[
+        { prop: 'id', label: '#ID', width: 60 },
+        { prop: 'recipient', label: '收件人', width: 200, showOverflowTooltip: true },
+        { prop: 'subject', label: '主题', minWidth: 340, showOverflowTooltip: true },
+        { prop: 'status', label: '状态', width: 90 },
+        { prop: 'retry_count', label: '尝试次数', width: 80 },
+        { prop: 'submission_id', label: '工单', width: 70 },
+        { prop: 'sent_at', label: '创建/发送', width: 200 },
+        { prop: 'actions', label: '操作', width: 90 },
+      ]">
+      <template #status="{ row }">
+        <el-tag :type="row.status === 'success' ? 'success' : row.status === 'pending' ? 'warning' : 'danger'" size="small">
+          {{ row.status }}
+        </el-tag>
+      </template>
+      <template #sent_at="{ row }">
+        <div>{{ formatTime(row.created_at) }}</div>
+        <div class="sub">{{ formatTime(row.sent_at) }}</div>
+      </template>
+      <template #actions="{ row }">
+        <el-button v-if="row.status === 'failed'" link type="danger" @click="resend(row)">重发</el-button>
+      </template>
+    </RecordTable>
   </el-card>
 </template>
 
 <script setup lang="ts">
+import RecordTable from '@/components/RecordTable.vue'
 import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import http from '@/api'

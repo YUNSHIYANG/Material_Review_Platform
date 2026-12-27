@@ -1,10 +1,13 @@
 """超级管理员端：用户管理、密码重置、工单管理、干预、邮件日志、系统配置、负载监控、审计。"""
 import os
 import zipfile
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import user_io
@@ -21,6 +24,7 @@ from ..models import AdminAuditLog, AdminReview, EmailLog, StaffReview, Submissi
 from ..schemas import ConfirmAction, ConfigUpdateIn, InterveneIn, ReturnPassedIn, UserIn, UserUpdate
 from ..security import (
     generate_temp_password,
+    revoke_sessions,
     set_user_password,
     unlock_user,
     validate_password_complexity,
@@ -35,8 +39,10 @@ settings = get_settings()
 SuperAdmin = require_role("super_admin")
 
 
-def _verify_super_password(user: User, password: str):
+def _verify_super_password(db: Session, user: User, password: str, action: str):
     if not verify_password(password, user.password_hash):
+        write_audit(db, user.id, "VERIFY_FAILED", outcome="denied", remark=f"{action}时身份确认失败")
+        db.commit()
         raise HTTPException(status_code=403, detail="身份确认失败：登录密码错误")
 
 
@@ -88,6 +94,7 @@ def dashboard(db: Session = Depends(get_db), operator: User = Depends(SuperAdmin
 @router.post("/emails/banner/dismiss")
 def dismiss_banner(db: Session = Depends(get_db), operator: User = Depends(SuperAdmin)):
     set_config(db, "mail_service_banner", False, operator.id)
+    write_audit(db, operator.id, "DISMISS_MAIL_ALERT", remark="确认邮件告警")
     db.commit()
     return {"message": "已处理"}
 
@@ -153,13 +160,31 @@ def _build_user(data: UserIn, password: str) -> User:
             email=data.email,
             password_changed_at=None,
         )
-    set_user_password(user, password)
+    set_user_password(user, password, temporary=True)
     return user
+
+
+def _users_with_latest_submission(db: Session):
+    # 列表和导出使用同一条规则。提交时间相同时，取工单 ID 较大的一单。
+    latest_id = (
+        select(Submission.id)
+        .where(Submission.team_id == User.id)
+        .order_by(Submission.created_at.desc(), Submission.id.desc())
+        .limit(1)
+        .correlate(User)
+        .scalar_subquery()
+    )
+    return (
+        db.query(User, Submission)
+        .outerjoin(Submission, Submission.id == latest_id)
+        .filter(User.is_deleted.is_(False))
+        .order_by(User.id)
+    )
 
 
 @router.get("/users")
 def list_users(role: str | None = None, db: Session = Depends(get_db), operator: User = Depends(SuperAdmin)):
-    q = db.query(User).filter(User.is_deleted.is_(False))
+    q = _users_with_latest_submission(db)
     if role:
         q = q.filter(User.role == role)
     return [
@@ -179,8 +204,9 @@ def list_users(role: str | None = None, db: Session = Depends(get_db), operator:
             "login_fail_count": u.login_fail_count,
             "locked_until": u.locked_until.isoformat() if u.locked_until else None,
             "is_deleted": u.is_deleted,
+            "submission_status": (latest.status if latest else "not_submitted") if u.role == "team" else None,
         }
-        for u in q.order_by(User.id).all()
+        for u, latest in q.all()
     ]
 
 
@@ -200,6 +226,8 @@ def create_user(data: UserIn, db: Session = Depends(get_db), operator: User = De
     db.flush()
     if data.role == "team":
         user.team_id = user.id  # 自引用
+    write_audit(db, operator.id, "CREATE_USER", target_user_id=user.id,
+                snapshot_after={"role": user.role}, remark=f"创建账号，角色 {user.role}")
     db.commit()
     return {"id": user.id, "message": "创建成功", "temp_password": password if not data.password else None}
 
@@ -217,13 +245,26 @@ def download_template(db: Session = Depends(get_db), operator: User = Depends(Su
     )
 
 
-@router.get("/users/export")
-def export_accounts(db: Session = Depends(get_db), operator: User = Depends(SuperAdmin)):
-    """批量导出全部用户账密（含明文密码），仅超管可用。"""
-    users = db.query(User).filter(User.is_deleted.is_(False)).order_by(User.id).all()
-    content = user_io.export_users(users)
-    filename = f"账号密码导出_{utcnow().strftime('%Y%m%d_%H%M%S')}.xlsx"
-    write_audit(db, operator.id, "EXPORT_ACCOUNTS", remark=f"批量导出 {len(users)} 个用户账密")
+@router.post("/users/export")
+def export_accounts(
+    body: ConfirmAction,
+    scope: Literal["all", "progress"] = "all",
+    db: Session = Depends(get_db),
+    operator: User = Depends(SuperAdmin),
+):
+    """导出全部用户信息，或单独导出不含账密和成员资料的团队进度。"""
+    progress_only = scope == "progress"
+    if not progress_only:
+        _verify_super_password(db, operator, body.password, "导出全部信息")
+    q = _users_with_latest_submission(db)
+    if progress_only:
+        q = q.filter(User.role == "team")
+    rows = q.all()
+    content = user_io.export_users(rows, progress_only=progress_only)
+    title = "团队提交进度" if progress_only else "全部用户信息"
+    filename = f"{title}_{utcnow().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    action = "EXPORT_PROGRESS" if progress_only else "EXPORT_ACCOUNTS"
+    write_audit(db, operator.id, action, remark=f"导出{title}，共 {len(rows)} 条")
     db.commit()
     return Response(
         content,
@@ -240,8 +281,10 @@ def import_users(
     try:
         content = file.file.read()
         records = user_io.parse_import_rows(content)
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(status_code=400, detail=f"Excel 解析失败：{e}")
+    except Exception:  # 不在错误信息中回显表格内容
+        write_audit(db, operator.id, "IMPORT_USERS", outcome="failed", remark="用户导入文件解析失败")
+        db.commit()
+        raise HTTPException(status_code=400, detail="Excel 解析失败，请核对模板")
     if not records:
         raise HTTPException(status_code=400, detail="文件中没有可导入的数据行")
 
@@ -279,16 +322,20 @@ def import_users(
             if role == "team":
                 user.team_id = user.id
             seen.add(username)
-            created.append({"row": row, "username": username, "temp_password": password or user.plain_password})
+            created.append({"row": row, "username": username})
         except HTTPException as e:
             errors.append({"row": row, "username": username, "error": e.detail})
+        except ValidationError:
+            errors.append({"row": row, "username": username, "error": "用户字段格式有误"})
         except ValueError as e:
             errors.append({"row": row, "username": username, "error": str(e)})
-        except Exception as e:  # noqa: BLE001
-            errors.append({"row": row, "username": username, "error": f"未知错误：{e}"})
-    db.commit()
+        except Exception:
+            db.rollback()
+            write_audit(db, operator.id, "IMPORT_USERS", outcome="failed", remark="导入异常，事务已回滚")
+            db.commit()
+            raise HTTPException(status_code=400, detail="导入异常，本次导入已回滚，请核对数据")
     write_audit(
-        db, operator.id, "IMPORT_USERS",
+        db, operator.id, "IMPORT_USERS", outcome="partial" if created and errors else "failed" if errors else "success",
         remark=f"批量导入用户：成功 {len(created)} 行，失败 {len(errors)} 行", target_submission_id=None,
     )
     db.commit()
@@ -299,10 +346,19 @@ def import_users(
 def update_user(
     user_id: int, data: UserUpdate, db: Session = Depends(get_db), operator: User = Depends(SuperAdmin)
 ):
-    user = db.get(User, user_id)
+    user = db.get(User, user_id, with_for_update=True)
     if user is None or user.is_deleted:
         raise HTTPException(status_code=404, detail="用户不存在")
     _validate_user_data(db, data, exclude_id=user_id)
+    old_role = user.role
+    changed = [key for key in ("username", "role", "real_name", "student_id", "email", "member_student_ids")
+               if getattr(data, key) is not None and getattr(data, key) != getattr(user, key)]
+    if data.member_names is not None and data.member_names != (user.member_names_raw or user.member_names):
+        changed.append("member_names")
+    if data.role and data.role != old_role:
+        if user.id == operator.id:
+            raise HTTPException(status_code=400, detail="不能更改自己的角色")
+        revoke_sessions(db, user.id)
     if data.username:
         user.username = data.username
     if data.role:
@@ -317,6 +373,9 @@ def update_user(
         user.member_names = [normalize_name(x) for x in data.member_names]
         user.member_names_raw = data.member_names
         user.member_student_ids = data.member_student_ids
+    write_audit(db, operator.id, "UPDATE_USER", target_user_id=user.id,
+                snapshot_before={"role": old_role}, snapshot_after={"role": user.role},
+                remark=f"角色 {old_role} → {user.role}，变更字段 " + (", ".join(changed) or "无"))
     db.commit()
     return {"message": "更新成功"}
 
@@ -325,7 +384,7 @@ def update_user(
 def delete_user(user_id: int, db: Session = Depends(get_db), operator: User = Depends(SuperAdmin)):
     if user_id == operator.id:
         raise HTTPException(status_code=400, detail="不能删除自己的账号")
-    user = db.get(User, user_id)
+    user = db.get(User, user_id, with_for_update=True)
     if user is None or user.is_deleted:
         raise HTTPException(status_code=404, detail="用户不存在")
     if user.role == "super_admin":
@@ -337,18 +396,20 @@ def delete_user(user_id: int, db: Session = Depends(get_db), operator: User = De
         if active_admins <= 2:
             raise HTTPException(status_code=400, detail="普通管理员数量不得少于2人")
     user.is_deleted = True  # 软删除
+    user.plain_password = None
+    revoke_sessions(db, user.id)
+    write_audit(db, operator.id, "DELETE_USER", target_user_id=user.id, remark=f"停用账号，角色 {user.role}")
     db.commit()
     return {"message": "已删除（软删除，历史工单关联保留）"}
 
 
 @router.post("/users/{user_id}/unlock")
 def unlock(user_id: int, db: Session = Depends(get_db), operator: User = Depends(SuperAdmin)):
-    user = db.get(User, user_id)
+    user = db.get(User, user_id, with_for_update=True)
     if user is None:
         raise HTTPException(status_code=404, detail="用户不存在")
     unlock_user(user)
-    db.commit()
-    write_audit(db, operator.id, "INTERVENE", target_user_id=user_id, remark="手动解锁账号")
+    write_audit(db, operator.id, "MANUAL_UNLOCK", target_user_id=user_id, remark="手动解锁账号")
     db.commit()
     return {"message": "已解锁并重置登录失败计数"}
 
@@ -357,13 +418,13 @@ def unlock(user_id: int, db: Session = Depends(get_db), operator: User = Depends
 def reset_password(
     user_id: int, body: ConfirmAction, request: Request, db: Session = Depends(get_db), operator: User = Depends(SuperAdmin)
 ):
-    _verify_super_password(operator, body.password)  # 二次输入自身密码确认
-    user = db.get(User, user_id)
+    _verify_super_password(db, operator, body.password, "重置密码")  # 二次输入自身密码确认
+    user = db.get(User, user_id, with_for_update=True)
     if user is None or user.is_deleted:
         raise HTTPException(status_code=404, detail="用户不存在")
     temp = generate_temp_password()
-    set_user_password(user, temp)
-    user.password_changed_at = None  # 强制下次登录改密
+    set_user_password(user, temp, temporary=True)
+    revoke_sessions(db, user.id)
     ip, ua = _client_meta(request)
     write_audit(
         db, operator.id, "RESET_PWD", target_user_id=user_id,
@@ -407,14 +468,16 @@ def list_submissions(
     return result
 
 
-@router.get("/submissions/download")
+@router.post("/submissions/download")
 def download_materials(
-    status: str | None = None,
+    body: ConfirmAction,
+    status: Literal["passed"] | None = None,
     db: Session = Depends(get_db),
     operator: User = Depends(SuperAdmin),
 ):
     """一键下载所有队伍材料：按状态筛选（默认全部阶段），每支队伍仅取最新一次提交；
     zip 内目录按团队名称命名（与后台存储端规则一致：团队名_id，无法使用的字符自动跳过）。"""
+    _verify_super_password(db, operator, body.password, "批量下载材料")
     q = db.query(Submission)
     if status:
         q = q.filter(Submission.status == status)
@@ -440,6 +503,7 @@ def download_materials(
 
     filename = f"materials_{utcnow().strftime('%Y%m%d_%H%M%S')}.zip"
     zip_path = os.path.join(export_dir, filename)
+    included = 0
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for s in picked:
             if not s.file_path:
@@ -452,12 +516,14 @@ def download_materials(
             folder = f"{team_name}_{s.team_id}"
             arc_name = f"{folder}/{s.file_stored_name or s.file_original_name or f'round{s.submit_round}'}"
             zf.write(path, arcname=arc_name)
+            included += 1
 
     write_audit(
         db,
         operator.id,
         "EXPORT_MATERIALS",
-        remark=f"批量下载材料：状态筛选={status or '全部'}，覆盖队伍数={len(picked)}",
+        outcome="success" if included == len(picked) else "partial",
+        remark=f"批量材料包已生成，范围 {status or '全部'}，打包 {included}/{len(picked)} 队",
     )
     db.commit()
     return FileResponse(zip_path, media_type="application/zip", filename=filename)
@@ -534,9 +600,8 @@ def submission_detail(
             if ar
             else None
         ),
-        "can_supplement": (
-            s.first_review_skip_reason == "insufficient_staff" and s.assigned_admin_id is None
-        ),
+        "first_review_required_count": s.required_reviewers,
+        "can_supplement": s.can_supplement,
     }
 
 
@@ -547,14 +612,14 @@ def recommend_staff(
     s = db.get(Submission, submission_id)
     if s is None:
         raise HTTPException(status_code=404, detail="工单不存在")
-    return {"recommended_ids": recommend_supplement_staff(db, s.team)}
+    return {"recommended_ids": recommend_supplement_staff(db, s.team, s.required_reviewers)}
 
 
 @router.post("/submissions/{submission_id}/intervene")
 def intervene(
     submission_id: int, body: InterveneIn, request: Request, db: Session = Depends(get_db), operator: User = Depends(SuperAdmin)
 ):
-    _verify_super_password(operator, body.password)
+    _verify_super_password(db, operator, body.password, "工单干预")
     ip, ua = _client_meta(request)
     with submission_lock(submission_id):
         sub = db.get(Submission, submission_id)
@@ -588,7 +653,7 @@ def return_passed(
     operator: User = Depends(SuperAdmin),
 ):
     """打回已通过材料：附打回意见，团队需重新提交并重走流程。"""
-    _verify_super_password(operator, body.password)
+    _verify_super_password(db, operator, body.password, "打回材料")
     ip, ua = _client_meta(request)
     with submission_lock(submission_id):
         sub = db.get(Submission, submission_id)
@@ -629,6 +694,8 @@ def resend_email(email_id: int, db: Session = Depends(get_db), operator: User = 
         raise HTTPException(status_code=404, detail="邮件记录不存在")
     ok = _attempt(log)
     log.retry_count += 1
+    write_audit(db, operator.id, "RESEND_EMAIL", target_submission_id=log.submission_id,
+                outcome="success" if ok else "failed", remark=f"手动重发邮件 #{log.id}")
     db.commit()
     return {"message": "重发成功" if ok else "重发失败，已记录错误", "ok": ok}
 
@@ -643,16 +710,12 @@ def get_sys_config(db: Session = Depends(get_db), operator: User = Depends(Super
 def update_sys_config(
     body: ConfigUpdateIn, request: Request, db: Session = Depends(get_db), operator: User = Depends(SuperAdmin)
 ):
-    _verify_super_password(operator, body.password)
+    _verify_super_password(db, operator, body.password, "修改系统配置")
     before = config_snapshot(db)
-    if body.timeout_hours is not None:
-        set_config(db, "timeout_hours", body.timeout_hours, operator.id)
-    if body.cycle_threshold is not None:
-        set_config(db, "cycle_threshold", body.cycle_threshold, operator.id)
-    if body.global_reassign_threshold is not None:
-        set_config(db, "global_reassign_threshold", body.global_reassign_threshold, operator.id)
-    if body.assignment_pending_multiplier is not None:
-        set_config(db, "assignment_pending_multiplier", body.assignment_pending_multiplier, operator.id)
+    for key in before:
+        value = getattr(body, key)
+        if value is not None:
+            set_config(db, key, value, operator.id)
     after = config_snapshot(db)
     ip, ua = _client_meta(request)
     write_audit(
@@ -660,7 +723,7 @@ def update_sys_config(
         snapshot_before={"config": before}, snapshot_after={"config": after}, ip_address=ip, user_agent=ua,
     )
     db.commit()
-    return {"message": "配置已更新（仅对新派发工单生效）", "config": after}
+    return {"message": "配置已更新", "config": after}
 
 
 # ---------------------------------------------------------------- 负载监控 / 审计
@@ -688,11 +751,24 @@ def load_monitor(db: Session = Depends(get_db), operator: User = Depends(SuperAd
 
 
 @router.get("/audit-logs")
-def audit_logs(db: Session = Depends(get_db), operator: User = Depends(SuperAdmin)):
+def audit_logs(
+    before_id: int | None = None, operation: str | None = None, operator_id: int | None = None,
+    db: Session = Depends(get_db), operator: User = Depends(SuperAdmin),
+):
+    q = db.query(AdminAuditLog)
+    if before_id is not None:
+        q = q.filter(AdminAuditLog.id < before_id)
+    if operation:
+        q = q.filter(AdminAuditLog.operation_type == operation)
+    if operator_id is not None:
+        q = q.filter(AdminAuditLog.operator_id == operator_id)
     return [
         {
             "id": a.id,
             "operator_id": a.operator_id,
+            "operator_name": a.operator_name,
+            "operator_role": a.operator_role,
+            "outcome": a.outcome,
             "operation_type": a.operation_type,
             "target_user_id": a.target_user_id,
             "target_submission_id": a.target_submission_id,
@@ -702,5 +778,5 @@ def audit_logs(db: Session = Depends(get_db), operator: User = Depends(SuperAdmi
             "ip_address": a.ip_address,
             "created_at": a.created_at.isoformat() if a.created_at else None,
         }
-        for a in db.query(AdminAuditLog).order_by(AdminAuditLog.created_at.desc()).limit(200).all()
+        for a in q.order_by(AdminAuditLog.id.desc()).limit(200).all()
     ]

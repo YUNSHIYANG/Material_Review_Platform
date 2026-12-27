@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 
 from ..assignment import ACTIVE_STATUSES, assign_admin_review, assign_first_review
 from ..config import get_settings
-from ..config_store import get_effective_timeout
+from ..config_store import get_effective_timeout, get_max_file_size_mb
+from ..audit import write_audit
 from ..database import get_db
 from ..deps import get_current_user, require_role
 from ..email_service import dispatch_emails
@@ -67,7 +68,7 @@ def _serialize_submission(db: Session, sub: Submission, for_detail: bool = False
             if sub.status == "returned" and sub.return_comment
             else None
         )
-        # 流程终结后展示完整意见链（姓名匿名：审核员甲/乙、管理员）
+        # 流程终结后展示完整意见链（姓名匿名：审核员、管理员）
         chain = None
         if sub.status in ("passed", "rejected", "withdrawn", "returned"):
             chain = _build_anonymous_chain(db, sub)
@@ -78,12 +79,13 @@ def _serialize_submission(db: Session, sub: Submission, for_detail: bool = False
 
 def _build_anonymous_chain(db: Session, sub: Submission) -> list[dict]:
     chain = []
+    labels = "甲乙丙丁戊己庚辛壬癸"
     for i, sr in enumerate(sorted(sub.staff_reviews, key=lambda x: x.id)):
         if sr.is_withdrawn or sr.is_timeout:
             continue
         chain.append(
             {
-                "reviewer_label": f"审核员{'甲' if i % 2 == 0 else '乙'}",
+                "reviewer_label": f"审核员{labels[i] if i < len(labels) else i + 1}",
                 "result": sr.result,
                 "comment": sr.comment,
                 "submitted_at": sr.submitted_at.isoformat() if sr.submitted_at else None,
@@ -100,6 +102,11 @@ def _build_anonymous_chain(db: Session, sub: Submission) -> list[dict]:
             }
         )
     return chain
+
+
+@router.get("/upload-config")
+def upload_config(db: Session = Depends(get_db), team: User = Depends(require_role("team"))):
+    return {"max_file_size_mb": get_max_file_size_mb(db)}
 
 
 @router.post("/submissions")
@@ -135,6 +142,11 @@ def create_submission(
             root = db.get(Submission, root.parent_submission_id)
         parent_id = root.id
 
+    limit_mb = get_max_file_size_mb(db)
+    max_bytes = limit_mb * 1024 * 1024
+    if file.size is not None and file.size > max_bytes:
+        raise HTTPException(status_code=413, detail=f"文件大小超过限制（{limit_mb}MB）")
+
     # 文件名处理与存储：目录按团队名称命名（无法使用的字符自动跳过），加 team_id 保证唯一
     original_name = sanitize_filename(file.filename or "file.zip")
     safe_name = sanitize_dirname(team.real_name, fallback=f"team_{team.id}")
@@ -144,7 +156,6 @@ def create_submission(
     os.makedirs(team_dir, exist_ok=True)
     rel_path = os.path.join(team_dir_name, stored_name)
     abs_path = os.path.join(settings.upload_dir, rel_path)
-    max_bytes = settings.max_file_size_mb * 1024 * 1024
     total = 0
     try:
         with open(abs_path, "wb") as f:
@@ -154,7 +165,7 @@ def create_submission(
                     break
                 total += len(chunk)
                 if total > max_bytes:
-                    raise HTTPException(status_code=413, detail=f"文件大小超过限制（{settings.max_file_size_mb}MB）")
+                    raise HTTPException(status_code=413, detail=f"文件大小超过限制（{limit_mb}MB）")
                 f.write(chunk)
     except HTTPException:
         if os.path.exists(abs_path):
@@ -180,6 +191,7 @@ def create_submission(
         tasks = assign_admin_review(db, sub)
     else:
         tasks = assign_first_review(db, sub, team)
+    write_audit(db, team.id, "SUBMIT", target_submission_id=sub.id, remark=f"提交第 {submit_round} 轮")
     db.commit()
     dispatch_emails(db, tasks)
     return {"message": "提交成功", "submission_id": sub.id}
@@ -218,5 +230,6 @@ def withdraw(
         if sub is None or sub.team_id != team.id:
             raise HTTPException(status_code=404, detail="工单不存在")
         withdraw_submission(db, sub, team, body.get("version"))
+        write_audit(db, team.id, "WITHDRAW", target_submission_id=sub.id, remark="团队撤回工单")
         db.commit()
     return {"message": "已撤回，审核意见已作废并留档"}

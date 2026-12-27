@@ -10,43 +10,44 @@ export interface Me {
   need_password_change?: boolean
 }
 
+// 升级后清理旧版保存在浏览器中的令牌。新会话由 HttpOnly Cookie 管理。
+localStorage.removeItem('token')
+const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('review-auth')
+if (channel) channel.onmessage = () => window.location.reload()
+
 export const useAuthStore = defineStore('auth', {
   state: () => ({
-    token: localStorage.getItem('token') || '',
+    initialized: false,
     user: null as Me | null,
   }),
   getters: {
     role: (s) => s.user?.role || '',
-    isLoggedIn: (s) => !!s.token,
   },
   actions: {
     async login(username: string, password: string) {
       const { data } = await http.post('/auth/login', { username, password })
-      this.token = data.access_token
-      localStorage.setItem('token', data.access_token)
-      this.user = {
-        id: 0,
-        username: data.username,
-        role: data.role,
-        real_name: data.real_name,
-        need_password_change: data.need_password_change,
-      }
+      this.user = data
+      this.initialized = true
+      channel?.postMessage('login')
       return data
     },
     async fetchMe() {
-      if (!this.token) return null
       try {
         const { data } = await http.get('/auth/me')
         this.user = data
-        return data
       } catch {
-        return null
+        this.user = null
       }
+      this.initialized = true
     },
-    logout() {
-      this.token = ''
+    clearSession(notify = false) {
       this.user = null
-      localStorage.removeItem('token')
+      this.initialized = true
+      if (notify) channel?.postMessage('logout')
+    },
+    async logout() {
+      await http.post('/auth/logout')
+      this.clearSession(true)
     },
   },
 })

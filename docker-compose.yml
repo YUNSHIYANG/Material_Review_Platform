@@ -4,7 +4,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: review
-      POSTGRES_PASSWORD: review
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: review
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -22,10 +22,12 @@ services:
 
   # Cloudflare Tunnel（可选）：通过域名访问本服务（无需公网 IP）。
   # 需在 Cloudflare Zero Trust 创建 Tunnel 并把 Token 填入 .env 的 CLOUDFLARE_TUNNEL_TOKEN；
-  # 在仪表盘 Public Hostname 配置 你的域名 → http://app:8000。
-  # Token 未配置时容器保持空闲，不干扰其余服务。
+  # 在仪表盘 Public Hostname 配置 你的域名 → http://127.0.0.1:8000。
+  # 仅按需启动。外部 HTTPS 隧道回源到同一网络命名空间的 127.0.0.1:8000。
   cloudflared:
     image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    network_mode: service:app
     restart: unless-stopped
     depends_on:
       - app
@@ -37,9 +39,10 @@ services:
       - TUNNEL_EDGE_IP_VERSION=4
       # 关闭自动更新，避免更新过程中断连接
       - NO_AUTOUPDATE=true
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
     # 镜像内无 shell，直接以 cloudflared 为入口；Token 由 compose 从 .env 插值注入
     entrypoint: ["cloudflared"]
-    command: ["tunnel", "run", "--token", "$CLOUDFLARE_TUNNEL_TOKEN"]
+    command: ["tunnel", "run"]
 
   app:
     image: review-app:local
@@ -51,17 +54,25 @@ services:
       redis:
         condition: service_started
     environment:
-      DATABASE_URL: postgresql+psycopg://review:review@db:5432/review
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: postgresql+psycopg://review@db:5432/review
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      SUPER_ADMIN_USERNAME: ${SUPER_ADMIN_USERNAME:-superadmin}
+      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-}
+      SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL:-}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
       REDIS_URL: redis://redis:6379/0
-      SECRET_KEY: ${SECRET_KEY:-please_change_me_to_a_long_random_secret}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
       UPLOAD_DIR: /app/uploads
+      MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-50}
+      FIRST_REVIEW_COUNT: ${FIRST_REVIEW_COUNT:-2}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-465}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_USE_SSL: ${SMTP_USE_SSL:-true}
       MAIL_FROM: ${MAIL_FROM:-review@example.com}
-      SITE_BASE_URL: ${SITE_BASE_URL:-http://localhost:8000}
+      SITE_BASE_URL: ${SITE_BASE_URL:?Set SITE_BASE_URL in .env}
     volumes:
       # 上传材料直接落到宿主机 backend/uploads（与仓库目录一致，便于查看/备份）
       - ./backend/uploads:/app/uploads
@@ -72,10 +83,8 @@ services:
         max-size: "10m"
         max-file: "5"
     ports:
-      - "8000:8000"
-    command: >
-      sh -c "python -m app.seed -u ${SUPER_ADMIN_USERNAME:-superadmin} -p '${SUPER_ADMIN_PASSWORD:-Admin@1234}' --email '${SUPER_ADMIN_EMAIL:-}'
-      && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+      - "127.0.0.1:8000:8000"
+    command: ["sh", "-ec", "python -m app.seed && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers"]
 
 volumes:
   pgdata:

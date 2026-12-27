@@ -10,37 +10,38 @@
         该工单已被超管打回（{{ detail.returned_at ? formatTime(detail.returned_at) : '' }}）。打回意见：{{ detail.return_comment }}
       </el-alert>
 
-      <el-descriptions :column="2" border>
+      <el-descriptions :column="compact ? 1 : 2" border>
         <el-descriptions-item label="提交团队">{{ detail.team_name }}</el-descriptions-item>
         <el-descriptions-item label="状态">{{ statusText(detail.status) }}</el-descriptions-item>
         <el-descriptions-item label="提交序号">第 {{ detail.submit_round }} 次提交</el-descriptions-item>
+        <el-descriptions-item label="计划初审人数">{{ detail.parent_submission_id ? '直接复核' : detail.first_review_required_count + ' 人' }}</el-descriptions-item>
         <el-descriptions-item label="初审跳过原因">{{ skipReasonText(detail.first_review_skip_reason) }}</el-descriptions-item>
         <el-descriptions-item label="当前管理员">{{ detail.assigned_admin_name || '未派发' }}</el-descriptions-item>
         <el-descriptions-item label="是否已扣减待办">{{ detail.is_admin_pending_deducted ? '是' : '否' }}</el-descriptions-item>
         <el-descriptions-item label="同人循环次数">{{ detail.cycle_count }}</el-descriptions-item>
         <el-descriptions-item label="全局重分配次数">{{ detail.total_reassign_count }}</el-descriptions-item>
-        <el-descriptions-item label="派发历史" :span="2">{{ detail.reassign_history_names.join(' → ') || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="派发历史" :span="compact ? 1 : 2">{{ detail.reassign_history_names.join(' → ') || '-' }}</el-descriptions-item>
         <el-descriptions-item label="干预重置次数">{{ detail.intervention_reset_count }}</el-descriptions-item>
-        <el-descriptions-item label="附件" :span="2">
+        <el-descriptions-item label="附件" :span="compact ? 1 : 2">
           <el-button link type="primary" @click="download">{{ detail.file_stored_name }}</el-button>
         </el-descriptions-item>
       </el-descriptions>
 
       <el-divider content-position="left">初审记录</el-divider>
-      <el-table :data="detail.staff_reviews" size="small">
-        <el-table-column prop="reviewer_name" label="审核员" width="110" />
-        <el-table-column label="结果" width="90">
-          <template #default="{ row }">
-            <el-tag v-if="row.is_timeout" type="info" size="small">超时</el-tag>
-            <el-tag v-else-if="row.is_withdrawn" type="info" size="small">已撤回</el-tag>
-            <span v-else>{{ row.result === null ? '-' : row.result ? '通过' : '不通过' }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="comment" label="意见" />
-        <el-table-column label="截止时间" width="170">
-          <template #default="{ row }">{{ formatTime(row.personal_deadline) }}</template>
-        </el-table-column>
-      </el-table>
+      <RecordTable :data="detail.staff_reviews" size="small" title-key="reviewer_name" badge="result"
+        :columns="[
+          { prop: 'reviewer_name', label: '审核员', width: 110 },
+          { prop: 'result', label: '结果', width: 90 },
+          { prop: 'comment', label: '意见' },
+          { prop: 'personal_deadline', label: '截止时间', width: 170 },
+        ]">
+        <template #result="{ row }">
+          <el-tag v-if="row.is_timeout" type="info" size="small">超时</el-tag>
+          <el-tag v-else-if="row.is_withdrawn" type="info" size="small">已撤回</el-tag>
+          <span v-else>{{ row.result === null ? '-' : row.result ? '通过' : '不通过' }}</span>
+        </template>
+        <template #personal_deadline="{ row }">{{ formatTime(row.personal_deadline) }}</template>
+      </RecordTable>
 
       <div v-if="detail.admin_review" class="mt">
         <el-alert type="success" :closable="false">
@@ -57,7 +58,7 @@
             <el-radio-button value="force_pass">强制通过</el-radio-button>
             <el-radio-button value="force_reject">强制驳回</el-radio-button>
             <el-radio-button value="reassign">重新派发管理员</el-radio-button>
-            <el-radio-button value="supplement">补充初审</el-radio-button>
+            <el-radio-button value="supplement" :disabled="!detail.can_supplement">补充初审</el-radio-button>
           </el-radio-group>
         </el-form-item>
         <el-form-item v-if="action === 'force_pass' || action === 'force_reject'" label="终审意见">
@@ -69,10 +70,10 @@
           </el-select>
         </el-form-item>
         <el-form-item v-if="action === 'supplement'" label="补审审核员">
-          <el-select v-model="staffIds" multiple :multiple-limit="2" style="width: 100%">
+          <el-select v-model="staffIds" multiple :multiple-limit="detail.first_review_required_count" style="width: 100%">
             <el-option v-for="s in staffs" :key="s.id" :label="`${s.real_name}（待办${s.current_pending_count}）`" :value="s.id" />
           </el-select>
-          <div class="tip">系统推荐（按双重排序算法）：{{ recommended.join('、') }}（可覆盖选择）</div>
+          <div class="tip">请选 {{ detail.first_review_required_count }} 人，已选 {{ staffIds.length }} 人。推荐审核员已预选，可调整。</div>
         </el-form-item>
         <el-form-item label="身份确认">
           <el-input v-model="password" type="password" show-password placeholder="二次输入您的登录密码" />
@@ -101,6 +102,8 @@
 </template>
 
 <script setup lang="ts">
+import { compact } from '@/utils/responsive'
+import RecordTable from '@/components/RecordTable.vue'
 import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -121,7 +124,6 @@ const newAdminId = ref<number | undefined>()
 const staffIds = ref<number[]>([])
 const admins = ref<any[]>([])
 const staffs = ref<any[]>([])
-const recommended = ref<number[]>([])
 
 function statusText(s: string) {
   return (
@@ -161,7 +163,7 @@ async function load() {
   ])
   admins.value = u.filter((x: any) => x.role === 'admin')
   staffs.value = u.filter((x: any) => x.role === 'staff')
-  recommended.value = r.recommended_ids
+  staffIds.value = detail.value.can_supplement ? r.recommended_ids : []
 }
 
 async function download() {
@@ -186,7 +188,13 @@ async function doIntervene() {
     comment: comment.value,
   }
   if (action.value === 'reassign') payload.new_admin_id = newAdminId.value
-  if (action.value === 'supplement') payload.staff_ids = staffIds.value
+  if (action.value === 'supplement') {
+    if (!detail.value.can_supplement || staffIds.value.length !== detail.value.first_review_required_count) {
+      ElMessage.warning(`请选择 ${detail.value.first_review_required_count} 名不同的审核员`)
+      return
+    }
+    payload.staff_ids = staffIds.value
+  }
 
   const confirmText =
     action.value === 'force_pass'
@@ -195,11 +203,13 @@ async function doIntervene() {
         ? '强制驳回该工单？（工作量不计入任何人）'
         : action.value === 'reassign'
           ? '确认重新派发管理员？（将重置循环计数器）'
-          : '确认指定2名审核员补充初审？'
+          : `确认指定 ${staffIds.value.length} 名审核员补充初审？`
   await ElMessageBox.confirm(confirmText, '干预确认', { type: 'warning' })
   submitting.value = true
   try {
     await http.post(`/super/submissions/${detail.value.id}/intervene`, payload)
+    action.value = 'force_pass'
+    password.value = ''
     ElMessage.success('干预成功')
     load()
   } finally {

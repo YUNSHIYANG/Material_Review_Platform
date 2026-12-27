@@ -1,0 +1,22 @@
+# 使用公开域名时与 docker-compose.yml 一起启用。
+services:
+  app:
+    ports:
+      - "80:80"
+      - "443:443"
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    network_mode: service:app
+    depends_on:
+      - app
+    environment:
+      SITE_BASE_URL: ${SITE_BASE_URL:?Set HTTPS site URL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

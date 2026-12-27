@@ -16,7 +16,7 @@
           <el-input v-model="form.confirm" type="password" show-password />
         </el-form-item>
         <el-button type="primary" style="width: 100%" :loading="loading" @click="onSubmit">确认修改</el-button>
-        <el-button link type="primary" style="width: 100%; margin-top: 8px" @click="back">返回首页</el-button>
+        <el-button link type="primary" style="width: 100%; margin-top: 8px" @click="back">{{ auth.user?.need_password_change ? '退出登录' : '返回首页' }}</el-button>
       </el-form>
     </el-card>
   </div>
@@ -41,7 +41,8 @@ const roleHome: Record<string, string> = {
   super_admin: '/super',
 }
 
-function back() {
+async function back() {
+  if (auth.user?.need_password_change) await auth.logout()
   router.push(auth.role ? roleHome[auth.role] || '/' : '/login')
 }
 
@@ -60,9 +61,9 @@ async function onSubmit() {
       old_password: form.old_password,
       new_password: form.new_password,
     })
-    ElMessage.success('密码修改成功')
-    await auth.fetchMe()
-    router.push(roleHome[auth.role] || '/')
+    auth.clearSession(true)
+    ElMessage.success('密码修改成功，请重新登录')
+    await router.replace('/login')
   } finally {
     loading.value = false
   }

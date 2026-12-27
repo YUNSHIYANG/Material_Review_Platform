@@ -4,13 +4,13 @@
 
     <template v-if="detail">
       <!-- 顶部：工单信息 -->
-      <el-descriptions :column="2" border>
+      <el-descriptions :column="compact ? 1 : 2" border>
         <el-descriptions-item label="提交团队">{{ detail.team_name }}</el-descriptions-item>
         <el-descriptions-item label="提交序号">第 {{ detail.submit_round }} 次提交</el-descriptions-item>
         <el-descriptions-item label="提交时间">{{ formatTime(detail.created_at) }}</el-descriptions-item>
         <el-descriptions-item label="派发时间">{{ formatTime(detail.admin_assigned_at) }}</el-descriptions-item>
-        <el-descriptions-item label="备注" :span="2">{{ detail.remark || '无' }}</el-descriptions-item>
-        <el-descriptions-item label="附件" :span="2">
+        <el-descriptions-item label="备注" :span="compact ? 1 : 2">{{ detail.remark || '无' }}</el-descriptions-item>
+        <el-descriptions-item label="附件" :span="compact ? 1 : 2">
           <el-button link type="primary" @click="download">{{ detail.file_stored_name }}</el-button>
         </el-descriptions-item>
       </el-descriptions>
@@ -19,23 +19,23 @@
         该团队此前有未通过的工单（#{{ detail.parent_submission_id }}），点击展开查看全部历史驳回记录。
         <el-button link type="primary" @click="showHistory = !showHistory">{{ showHistory ? '收起' : '展开' }}</el-button>
         <div v-if="showHistory" class="history">
-          <el-table :data="detail.parent_history" size="small">
-            <el-table-column label="工单 #ID" prop="id" width="90" />
-            <el-table-column label="提交序号" width="110">
-              <template #default="{ row }">第 {{ row.submit_round }} 次提交</template>
-            </el-table-column>
-            <el-table-column label="驳回时间">
-              <template #default="{ row }">{{ formatTime(row.rejected_at) }}</template>
-            </el-table-column>
-            <el-table-column label="驳回意见" prop="admin_comment" />
-          </el-table>
+          <RecordTable :data="detail.parent_history" size="small" title-key="submit_round"
+            :columns="[
+              { prop: 'id', label: '工单 #ID', width: 90 },
+              { prop: 'submit_round', label: '提交序号', width: 110 },
+              { prop: 'rejected_at', label: '驳回时间' },
+              { prop: 'admin_comment', label: '驳回意见' },
+            ]">
+            <template #submit_round="{ row }">第 {{ row.submit_round }} 次提交</template>
+            <template #rejected_at="{ row }">{{ formatTime(row.rejected_at) }}</template>
+          </RecordTable>
         </div>
       </el-alert>
 
       <!-- 中部：初审意见墙（完全透明） -->
       <el-divider content-position="left">初审意见墙（完成度：{{ detail.completion }}）</el-divider>
       <el-row :gutter="12">
-        <el-col v-for="(w, i) in detail.wall" :key="i" :span="12">
+        <el-col v-for="(w, i) in detail.wall" :key="i" :span="compact ? 24 : 12">
           <el-card shadow="never" class="wall-card">
             <template #header>
               <b>{{ w.reviewer_name }}</b>
@@ -65,6 +65,8 @@
 </template>
 
 <script setup lang="ts">
+import { compact } from '@/utils/responsive'
+import RecordTable from '@/components/RecordTable.vue'
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'

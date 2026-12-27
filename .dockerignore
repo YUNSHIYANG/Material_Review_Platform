@@ -28,3 +28,10 @@ logs/
 *.log
 *.tar
 *.dump
+
+**/.env
+**/.env.*
+**/*.db*
+**/*.sqlite*
+**/*.pem
+**/*.key

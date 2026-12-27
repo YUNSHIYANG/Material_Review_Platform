@@ -83,13 +83,14 @@ async function download() {
 
 async function onWithdraw() {
   const isPassed = detail.value.status === 'passed'
-  await ElMessageBox.confirm(
+  const confirmed = await ElMessageBox.confirm(
     isPassed
       ? '确认撤回本次提交吗？撤回后需重新提交材料并重走审核流程，原有审核意见将作废但会留档。'
       : '确认撤回本次提交吗？已完成的审核意见将作废但会留档。',
     '撤回确认',
     { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' },
-  )
+  ).then(() => true, () => false)
+  if (!confirmed) return
   await http.post(`/team/submissions/${detail.value.id}/withdraw`, { version: detail.value.version })
   ElMessage.success('已撤回')
   load()

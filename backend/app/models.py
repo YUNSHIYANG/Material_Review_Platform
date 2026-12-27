@@ -25,8 +25,7 @@ class User(Base):
     id = Column(Integer, primary_key=True)
     username = Column(String(50), unique=True, nullable=False)
     password_hash = Column(String(255), nullable=False)
-    # 最近一次由系统/超管设置（或用户自行修改）的明文密码，用于超管批量导出账密；
-    # 为满足“超管有权知晓所有密码”的业务要求而保留，切勿对外泄露该字段。
+    # 仅保留尚未改密的初始或重置密码，供超管二次确认后分发。
     plain_password = Column(String(100), nullable=True)
     role = Column(String(20), nullable=False)  # team / staff / admin / super_admin
     real_name = Column(String(50))  # team=团队名称；staff/admin=个人姓名
@@ -52,6 +51,14 @@ class User(Base):
     submissions = relationship("Submission", foreign_keys="Submission.team_id", back_populates="team")
 
 
+class LoginSession(Base):
+    """每次登录单独登记，数据库中只保存随机会话标识。"""
+    __tablename__ = "login_sessions"
+    id = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+
+
 class Submission(Base):
     __tablename__ = "submissions"
     id = Column(Integer, primary_key=True)
@@ -63,6 +70,7 @@ class Submission(Base):
     file_path = Column(String(500))
     remark = Column(Text)
     status = Column(String(30), default="pending", nullable=False)
+    first_review_required_count = Column(Integer, nullable=True)  # 派发时的初审人数，旧工单为空
     first_review_skip_reason = Column(String(50), nullable=True)  # timeout / insufficient_staff / NULL
     first_assigned_at = Column(DateTime, nullable=True)  # 仅写一次，永不覆盖
     deadline_calculated_at = Column(DateTime, nullable=True)  # 工单级展示用截止时间
@@ -79,6 +87,20 @@ class Submission(Base):
     withdrawn_at = Column(DateTime, nullable=True)
     return_comment = Column(Text, nullable=True)  # 超管打回已通过材料的意见
     returned_at = Column(DateTime, nullable=True)
+
+    @property
+    def required_reviewers(self) -> int:
+        # 配置上线前的工单始终按原来的双人初审规则处理。
+        return self.first_review_required_count or 2
+
+    @property
+    def can_supplement(self) -> bool:
+        return (
+            self.first_review_skip_reason == "insufficient_staff"
+            and self.assigned_admin_id is None
+            and self.status == "pending_admin_intervention"
+            and not self.staff_reviews
+        )
 
     team = relationship("User", foreign_keys=[team_id], back_populates="submissions")
     parent = relationship("Submission", foreign_keys=[parent_submission_id], remote_side=[id])
@@ -153,7 +175,10 @@ class EmailLog(Base):
 class AdminAuditLog(Base):
     __tablename__ = "admin_audit_logs"
     id = Column(Integer, primary_key=True)
-    operator_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    operator_id = Column(Integer, ForeignKey("users.id"), nullable=True)  # 系统任务无用户
+    operator_name = Column(String(50))
+    operator_role = Column(String(20))
+    outcome = Column(String(16), default="success")
     operation_type = Column(String(30), nullable=False)
     target_user_id = Column(Integer, nullable=True)
     target_submission_id = Column(Integer, nullable=True)

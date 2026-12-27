@@ -3,7 +3,8 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from .database import get_db
-from .models import User
+from .models import LoginSession, User
+from .utils import utcnow
 from .security import decode_access_token
 
 TOKEN_COOKIE = "access_token"
@@ -21,9 +22,17 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     if not token:
         raise HTTPException(status_code=401, detail="未登录或登录已失效")
     payload = decode_access_token(token)
-    user = db.get(User, int(payload["sub"]))
-    if user is None or user.is_deleted:
-        raise HTTPException(status_code=401, detail="账号不存在或已停用")
+    session = db.query(LoginSession).filter_by(id=payload["jti"]).first()
+    if not session or session.expires_at <= utcnow() or str(session.user_id) != payload["sub"]:
+        raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
+    user = db.get(User, session.user_id)
+    if not user or user.is_deleted or user.role != payload["role"]:
+        raise HTTPException(status_code=401, detail="账号不存在或登录已失效")
+    request.state.session_id = session.id
+    if user.password_changed_at is None and request.url.path not in {
+        "/api/auth/me", "/api/auth/change-password", "/api/auth/logout",
+    }:
+        raise HTTPException(status_code=403, detail="NEED_PASSWORD_CHANGE")
     return user
 
 

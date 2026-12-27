@@ -1,47 +1,45 @@
 <template>
   <router-view v-if="isPlain" />
   <el-container v-else class="layout">
-    <el-aside width="220px" class="aside">
+    <el-aside v-if="!compact" width="220px" class="aside">
       <div class="brand">材料审核平台</div>
-      <el-menu :default-active="$route.path" router background-color="#001529" text-color="#c0c4cc"
-        active-text-color="#ffffff">
-        <template v-if="role === 'team'">
-          <el-menu-item index="/team/submit">提交材料</el-menu-item>
-          <el-menu-item index="/team">我的工单</el-menu-item>
-        </template>
-        <template v-else-if="role === 'staff'">
-          <el-menu-item index="/staff">我的待办</el-menu-item>
-        </template>
-        <template v-else-if="role === 'admin'">
-          <el-menu-item index="/admin">终审待办</el-menu-item>
-        </template>
-        <template v-else-if="role === 'super_admin'">
-          <el-menu-item index="/super">后台概览与告警</el-menu-item>
-          <el-menu-item index="/super/users">用户管理</el-menu-item>
-          <el-menu-item index="/super/submissions">工单管理</el-menu-item>
-          <el-menu-item index="/super/emails">邮件日志</el-menu-item>
-          <el-menu-item index="/super/config">系统配置</el-menu-item>
-          <el-menu-item index="/super/load">负载监控</el-menu-item>
-          <el-menu-item index="/super/audit">操作审计</el-menu-item>
-        </template>
-      </el-menu>
+      <AppMenu :role="role" />
     </el-aside>
-    <el-container>
+    <el-container direction="vertical">
       <el-header class="header">
-        <el-alert v-if="mailBanner" type="error" :closable="false" show-icon class="mail-banner">
+        <template v-if="compact">
+          <button class="menu-toggle" aria-label="打开导航菜单" :aria-expanded="menuOpen" @click="menuOpen = true">
+            <el-icon :size="23"><Expand /></el-icon>
+          </button>
+          <strong>材料审核平台</strong>
+          <el-button v-if="listPath" link @click="router.push(listPath)">返回列表</el-button>
+          <span v-else class="role-tag" :class="'role-' + role">{{ roleLabel }}</span>
+          <el-drawer v-model="menuOpen" direction="ltr" size="min(72vw, 252px)" class="navigation" title="材料审核平台">
+            <div class="profile">
+              <span class="role-tag" :class="'role-' + role">{{ roleLabel }}</span>
+              <div class="account-name">{{ user?.real_name || user?.username }}</div>
+            </div>
+            <AppMenu :role="role" @select="menuOpen = false" />
+            <div class="account-actions">
+              <el-button text @click="router.push('/change-password')">修改密码</el-button>
+              <el-button text @click="onLogout">退出登录</el-button>
+            </div>
+          </el-drawer>
+        </template>
+        <div v-else class="user-info">
+          <span class="role-tag" :class="'role-' + role">{{ roleLabel }}</span>
+          <span class="account-name">{{ user?.real_name || user?.username }}</span>
+          <el-button link type="primary" @click="router.push('/change-password')">修改密码</el-button>
+          <el-button link type="primary" @click="onLogout">退出登录</el-button>
+        </div>
+      </el-header>
+      <el-main class="main" ref="main">
+        <el-alert v-if="role === 'super_admin' && mailBanner" type="error" :closable="false" show-icon class="mail-banner">
           <template #title>
             系统邮件服务异常，部分通知发送失败，请检查邮件服务器配置并查看邮件日志。
             <el-button size="small" type="danger" @click="dismissBanner">已处理</el-button>
           </template>
         </el-alert>
-        <div class="user-info">
-          <span class="role-tag" :class="'role-' + role">{{ roleLabel }}</span>
-          <span>{{ user?.real_name || user?.username }}</span>
-          <el-button link type="primary" @click="router.push('/change-password')">修改密码</el-button>
-          <el-button link type="primary" @click="onLogout">退出登录</el-button>
-        </div>
-      </el-header>
-      <el-main class="main">
         <router-view />
       </el-main>
     </el-container>
@@ -49,10 +47,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
+import { Expand } from '@element-plus/icons-vue'
+import AppMenu from '@/components/AppMenu.vue'
+import { compact } from '@/utils/responsive'
 import http from '@/api'
 
 const auth = useAuthStore()
@@ -61,6 +62,20 @@ const router = useRouter()
 const role = computed(() => auth.role)
 const user = computed(() => auth.user)
 const isPlain = computed(() => ['/login', '/change-password'].includes(router.currentRoute.value.path))
+
+const main = ref<{ $el: HTMLElement }>()
+const menuOpen = ref(false)
+const listPath = computed(() => {
+  const route = router.currentRoute.value
+  if (!route.params.id) return ''
+  return role.value === 'super_admin' ? '/super/submissions' : '/' + role.value
+})
+
+watch(() => router.currentRoute.value.path, () => {
+  menuOpen.value = false
+  main.value?.$el.scrollTo(0, 0)
+}, { flush: 'post' })
+watch(compact, () => { menuOpen.value = false })
 
 const roleLabel = computed(() => {
   const map: Record<string, string> = {
@@ -87,23 +102,24 @@ async function dismissBanner() {
   mailBanner.value = false
 }
 
-onMounted(async () => {
-  await auth.fetchMe()
-  await loadBanner()
-})
+watch(() => auth.user, current => {
+  mailBanner.value = false
+  if (current && !current.need_password_change) void loadBanner()
+}, { immediate: true })
 
 async function onLogout() {
-  await ElMessageBox.confirm('确认退出登录吗？', '提示', { type: 'warning' }).catch(() => 'cancel').then((v) => {
-    if (v === 'cancel') return
-    auth.logout()
-    router.push('/login')
-  })
+  const ok = await ElMessageBox.confirm('确认退出登录吗？', '提示', { type: 'warning' })
+    .then(() => true, () => false)
+  if (!ok) return
+  await auth.logout()
+  await router.replace('/login')
 }
 </script>
 
 <style scoped>
 .layout {
   height: 100vh;
+  height: 100dvh;
 }
 .aside {
   background: #001529;
@@ -115,26 +131,28 @@ async function onLogout() {
   padding: 18px 0;
   font-size: 16px;
 }
-.aside :deep(.el-menu) {
-  border-right: none;
-}
 .header {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   border-bottom: 1px solid #eee;
   background: #fff;
-  height: 56px;
+  min-height: 56px;
+  height: auto;
   padding: 0 16px;
 }
 .mail-banner {
-  position: fixed;
-  top: 0;
-  left: 220px;
-  right: 0;
-  z-index: 100;
+  margin-bottom: 12px;
 }
+.account-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  padding: 6px 0;
+}
+.user-info .account-name { max-width: 50vw; }
 .user-info {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -151,5 +169,51 @@ async function onLogout() {
 .role-super_admin { background: #f56c6c; }
 .main {
   background: #f5f7fa;
+}
+@media (max-width: 1000px) {
+  .header {
+    padding: env(safe-area-inset-top) max(14px, env(safe-area-inset-right)) 0 max(4px, env(safe-area-inset-left));
+    height: calc(52px + env(safe-area-inset-top));
+    justify-content: flex-start;
+    background: #001529;
+    color: white;
+    gap: 6px;
+  }
+  .menu-toggle {
+    display: grid;
+    place-items: center;
+    border: none;
+    background: transparent;
+    color: inherit;
+    width: 44px;
+    height: 44px;
+  }
+  .header { min-height: 0; }
+  .header > strong { margin-right: auto; }
+  .header .role-team { background: #29743d; }
+  .header .role-staff { background: #1764b1; }
+  .header .role-admin { background: #995a06; }
+  .header .role-super_admin { background: #b73b47; }
+  .header > .el-button { color: white; }
+  .main {
+    padding: 12px max(12px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+  .profile {
+    overflow-wrap: anywhere;
+    padding: 10px 20px 16px;
+    line-height: 1.8;
+  }
+  .account-actions {
+    display: grid;
+    padding: 8px 0;
+    border-top: 1px solid #ffffff26;
+  }
+  .account-actions .el-button {
+    margin: 0;
+    padding: 0 20px;
+    justify-content: flex-start;
+    color: white;
+  }
+  .account-actions .el-button:hover { background: #123351; }
 }
 </style>

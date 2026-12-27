@@ -3,7 +3,7 @@
     <template #header>
       <div class="head">
         <b>用户管理</b>
-        <div>
+        <div class="user-tools">
           <el-radio-group v-model="roleFilter" size="small" @change="load">
             <el-radio-button value="">全部</el-radio-button>
             <el-radio-button value="team">提交人</el-radio-button>
@@ -11,41 +11,60 @@
             <el-radio-button value="admin">管理员</el-radio-button>
             <el-radio-button value="super_admin">超管</el-radio-button>
           </el-radio-group>
-          <el-button type="primary" size="small" class="ml" @click="openCreate">新建用户</el-button>
-          <el-button size="small" class="ml" @click="downloadTemplate">下载导入模板</el-button>
-          <el-upload :show-file-list="false" :http-request="doImport" accept=".xlsx" class="ml-upload">
+          <el-button type="primary" size="small" @click="openCreate">新建用户</el-button>
+          <el-button size="small" @click="downloadTemplate">下载导入模板</el-button>
+          <el-upload :show-file-list="false" :http-request="doImport" accept=".xlsx">
             <el-button size="small" type="success">导入Excel</el-button>
           </el-upload>
-          <el-button size="small" type="warning" class="ml" @click="exportAccounts">导出账密</el-button>
+          <el-button size="small" type="warning" @click="exportVisible = true">导出全部信息</el-button>
         </div>
       </div>
     </template>
 
-    <el-table :data="list" v-loading="loading" @sort-change="onSortChange">
-      <el-table-column prop="username" label="用户名" width="130" sortable="custom" />
-      <el-table-column prop="role" label="角色" width="100" sortable="custom">
-        <template #default="{ row }">{{ roleText(row.role) }}</template>
-      </el-table-column>
-      <el-table-column prop="real_name" label="姓名/团队" sortable="custom" />
-      <el-table-column prop="student_id" label="学工号" width="110" sortable="custom" />
-      <el-table-column prop="email" label="邮箱" sortable="custom" />
-      <el-table-column prop="current_pending_count" label="待办/完成" width="110" sortable="custom">
-        <template #default="{ row }">{{ row.current_pending_count }} / {{ row.total_completed_count }}</template>
-      </el-table-column>
-      <el-table-column label="锁定" width="80">
-        <template #default="{ row }">
-          <el-tag v-if="row.locked_until" type="danger" size="small">锁定中</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column label="操作" width="260">
-        <template #default="{ row }">
-          <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-          <el-button v-if="row.locked_until" link type="warning" @click="unlock(row)">解锁</el-button>
-          <el-button link type="danger" @click="resetPwd(row)">重置密码</el-button>
-          <el-button link type="danger" @click="remove(row)">删除</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
+    <RecordTable :key="roleFilter" :data="list" v-loading="loading" title-key="real_name" badge="role"
+      :columns="[
+        { prop: 'username', label: '用户名', width: 130, sortable: 'custom' },
+        { prop: 'role', label: '角色', width: 100, sortable: 'custom' },
+        { prop: 'real_name', label: '姓名/团队', minWidth: 125, sortable: 'custom' },
+        ...(!roleFilter || roleFilter === 'team' ? [{ prop: 'submission_status', label: '提交状态', width: 142, sortable: 'custom' as const, filters: statusFilters }] : []),
+        { prop: 'student_id', label: '学工号', width: 110, sortable: 'custom' },
+        { prop: 'email', label: '邮箱', sortable: 'custom' },
+        { prop: 'current_pending_count', label: '待办/完成', width: 110, sortable: 'custom' },
+        { prop: 'locked_until', label: '锁定', width: 80 },
+        { prop: 'actions', label: '操作', width: 260 },
+      ]">
+      <template #role="{ row }">{{ roleText(row.role) }}</template>
+      <template #submission_status="{ row }">
+        <el-tag v-if="row.role === 'team'" :type="statusTagType(row.submission_status)" size="small">
+          {{ statusLabels[row.submission_status] || row.submission_status }}
+        </el-tag>
+        <span v-else>—</span>
+      </template>
+      <template #current_pending_count="{ row }">{{ row.current_pending_count }} / {{ row.total_completed_count }}</template>
+      <template #locked_until="{ row }">
+        <el-tag v-if="row.locked_until" type="danger" size="small">锁定中</el-tag>
+      </template>
+      <template #actions="{ row }">
+        <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+        <el-button v-if="row.locked_until" link type="warning" @click="unlock(row)">解锁</el-button>
+        <el-button link type="danger" @click="resetPwd(row)">重置密码</el-button>
+        <el-button link type="danger" @click="remove(row)">删除</el-button>
+      </template>
+    </RecordTable>
+
+    <el-dialog v-model="exportVisible" title="导出 Excel" width="460px" :close-on-click-modal="false">
+      <div class="export-options">
+        <p>包含所有未删除的用户和团队进度。文件含成员资料和未改密账号的初始或重置密码，请妥善保管。</p>
+        <el-button type="warning" :loading="exporting === 'all'" :disabled="!!exporting" @click="exportUsers('all')">
+          导出全部信息
+        </el-button>
+        <p>只含所有团队的名称、提交状态、最新工单 ID、提交序号和时间，含未提交团队。</p>
+        <el-button type="primary" :loading="exporting === 'progress'" :disabled="!!exporting" @click="exportUsers('progress')">
+          仅导出团队进度
+        </el-button>
+        <small>两种导出均不受当前列表筛选条件限制。</small>
+      </div>
+    </el-dialog>
 
     <el-dialog v-model="dialogVisible" :title="editing ? '编辑用户' : '新建用户'" width="640px">
       <el-form :model="form" label-width="120px">
@@ -90,11 +109,12 @@
     <el-dialog v-model="importVisible" title="导入结果" width="640px">
       <el-alert type="success" :closable="false" :title="`成功导入 ${importCreated} 个用户`" class="mb" />
       <el-alert v-if="importErrors.length" type="error" :closable="false" title="以下行导入失败（已跳过，不影响其他行）" class="mb" />
-      <el-table v-if="importErrors.length" :data="importErrors" size="small" max-height="300">
-        <el-table-column prop="row" label="行号" width="70" />
-        <el-table-column prop="username" label="用户名" width="150" />
-        <el-table-column prop="error" label="失败原因" />
-      </el-table>
+      <RecordTable v-if="importErrors.length" :data="importErrors" size="small" max-height="300" title-key="username"
+        :columns="[
+          { prop: 'row', label: '行号', width: 70 },
+          { prop: 'username', label: '用户名', width: 150 },
+          { prop: 'error', label: '失败原因' },
+        ]" />
       <template #footer>
         <el-button @click="importVisible = false">关闭</el-button>
       </template>
@@ -103,10 +123,17 @@
 </template>
 
 <script setup lang="ts">
+import RecordTable from '@/components/RecordTable.vue'
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadRequestOptions } from 'element-plus'
 import http from '@/api'
+import { confirmExport } from '@/utils/confirmExport'
+import { statusTagType, submissionStatusLabels } from '@/utils/format'
+
+const statusLabels: Record<string, string> = { not_submitted: '未提交', ...submissionStatusLabels }
+const statusOrder = Object.keys(statusLabels)
+const statusFilters = statusOrder.map(value => ({ value, text: statusLabels[value] }))
 
 const list = ref<any[]>([])
 const loading = ref(false)
@@ -131,28 +158,14 @@ function roleText(r: string) {
   return { team: '提交人', staff: '审核员', admin: '管理员', super_admin: '超管' }[r] || r
 }
 
-// 除时间外均支持排序：本地排序（用户名/角色/姓名/学工号/邮箱/待办数）
-function onSortChange({ prop, order }: { prop: string; order: 'ascending' | 'descending' | null }) {
-  if (!prop || !order) {
-    load() // 取消排序时恢复服务端默认顺序
-    return
-  }
-  const dir = order === 'ascending' ? 1 : -1
-  list.value = [...list.value].sort((a, b) => {
-    const av = a[prop]
-    const bv = b[prop]
-    if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir
-    return String(av ?? '').localeCompare(String(bv ?? ''), 'zh-Hans-CN') * dir
-  })
-}
-
 async function load() {
+  const role = roleFilter.value
   loading.value = true
   try {
-    const { data } = await http.get('/super/users', { params: { role: roleFilter.value || undefined } })
-    list.value = data
+    const { data } = await http.get('/super/users', { params: { role: role || undefined } })
+    if (roleFilter.value === role) list.value = data
   } finally {
-    loading.value = false
+    if (roleFilter.value === role) loading.value = false
   }
 }
 
@@ -258,17 +271,26 @@ async function downloadTemplate() {
   saveBlob(resp.data, '用户导入模板.xlsx')
 }
 
-async function exportAccounts() {
-  await ElMessageBox.confirm('确认导出全部用户账号与密码？请妥善保管导出的文件。', '导出账密', {
-    type: 'warning',
-    confirmButtonText: '导出',
-    cancelButtonText: '取消',
-  })
-  const resp = await http.get('/super/users/export', { responseType: 'blob' })
-  const d = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  saveBlob(resp.data, `账号密码导出_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.xlsx`)
-  ElMessage.success('已导出账密文件')
+const exportVisible = ref(false)
+const exporting = ref('')
+
+async function exportUsers(scope: 'all' | 'progress') {
+  if (exporting.value) return
+  exporting.value = scope
+  try {
+    const password = scope === 'all'
+      ? await confirmExport('导出全部信息', '将导出所有账号资料及未改密账号的初始或重置密码。')
+      : ''
+    if (password === null) return
+    const resp = await http.post('/super/users/export', { password }, { params: { scope }, responseType: 'blob' })
+    const title = scope === 'progress' ? '团队提交进度' : '全部用户信息'
+    const timestamp = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).replace(/[-:]/g, '').replace(' ', '_')
+    saveBlob(resp.data, `${title}_${timestamp}.xlsx`)
+    exportVisible.value = false
+    ElMessage.success(`已导出${title}`)
+  } finally {
+    exporting.value = ''
+  }
 }
 
 async function doImport(options: UploadRequestOptions) {
@@ -294,12 +316,25 @@ onMounted(load)
   justify-content: space-between;
   align-items: center;
 }
-.ml {
-  margin-left: 12px;
+@media (min-width: 1001px) {
+  .head, .user-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+  }
+  .user-tools .el-button { margin: 0; }
 }
-.ml-upload {
-  display: inline-block;
-  margin-left: 12px;
+.export-options {
+  display: grid;
+  gap: 12px;
+  line-height: 1.6;
+}
+.export-options p { margin: 0; }
+.export-options p:nth-of-type(2) {
+  margin-top: 6px;
+  padding-top: 16px;
+  border-top: 1px solid var(--el-border-color-lighter);
 }
 .mb {
   margin-bottom: 12px;

@@ -56,3 +56,40 @@ def get_db():
 def supports_row_lock(db) -> bool:
     """SQLite 不支持 FOR UPDATE / SKIP LOCKED，仅 PG/MySQL 使用行锁。"""
     return db.bind.dialect.name in ("postgresql", "mysql", "mariadb")
+
+
+def prepare_schema(bind):
+    """初始化或升级，兼容已有数据卷。清理已改密及已删除账号原先留存的明文。"""
+    from sqlalchemy import inspect, text, update
+    from .models import AdminAuditLog, User
+
+    sync_missing_columns(bind, Base)
+    Base.metadata.create_all(bind=bind)
+    cols = inspect(bind).get_columns("admin_audit_logs")
+    legacy = any(c["name"] == "operator_id" and not c["nullable"] for c in cols)
+    with bind.begin() as conn:
+        if legacy and bind.dialect.name == "postgresql":
+            conn.execute(text("ALTER TABLE admin_audit_logs ALTER COLUMN operator_id DROP NOT NULL"))
+        elif legacy and bind.dialect.name == "sqlite":
+            # 旧版 SQLite 用 0 代表系统，保留全部原始记录和主键，迁移为可空外键。
+            table = AdminAuditLog.__table__
+            if {c["name"] for c in cols} != set(table.columns.keys()):
+                raise RuntimeError("检测到自定义审计表，请先人工迁移 operator_id 为可空字段")
+            if not conn.connection.driver_connection.in_transaction:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+            conn.exec_driver_sql("ALTER TABLE admin_audit_logs RENAME TO admin_audit_logs_legacy")
+            table.create(conn)
+            columns = ", ".join(table.columns.keys())
+            select_cols = ", ".join("NULLIF(operator_id, 0)" if n == "operator_id" else n
+                                    for n in table.columns.keys())
+            conn.exec_driver_sql(f"INSERT INTO admin_audit_logs ({columns}) SELECT {select_cols} "
+                                 "FROM admin_audit_logs_legacy")
+            conn.exec_driver_sql("DROP TABLE admin_audit_logs_legacy")
+        result = conn.execute(
+            update(User.__table__).where(
+                User.plain_password.is_not(None),
+                User.password_changed_at.is_not(None) | User.is_deleted.is_(True),
+            ).values(plain_password=None, updated_at=User.updated_at)
+        )
+        if result.rowcount:
+            logger.info("已清理 %s 条已改密或已停用账号的历史明文", result.rowcount)

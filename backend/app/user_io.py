@@ -1,8 +1,10 @@
 """用户批量导入/导出（Excel，openpyxl）。"""
 import io
 import json
+from datetime import timedelta
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
@@ -32,10 +34,17 @@ ROLE_ALIAS = {
     "超级管理员": "super_admin",
 }
 
-# 导出账密表头
+STATUS_LABELS = {
+    "pending": "待分配", "first_reviewing": "初审中", "admin_reviewing": "再审中",
+    "pending_admin_intervention": "待超管介入", "passed": "已通过", "rejected": "未通过",
+    "returned": "已打回", "withdrawn": "已撤回",
+}
+PROGRESS_HEADERS = ["提交状态", "最新工单ID", "提交序号", "最新提交时间（北京时间）"]
+
 EXPORT_HEADERS = [
     "用户名", "角色", "姓名/团队名称", "学工号", "邮箱", "密码",
     "成员姓名", "成员学工号", "当前待办数", "累计完成数", "是否锁定",
+    *PROGRESS_HEADERS, "最新附件名", "用户ID", "超时权重", "强制惩罚因子", "登录失败次数", "锁定至（北京时间）",
 ]
 
 
@@ -145,34 +154,74 @@ def parse_import_rows(content: bytes) -> list[dict]:
     return result
 
 
-def export_users(users) -> bytes:
-    """导出全部用户：username/role/real_name/student_id/email/密码(仅初始密码，已改密者屏蔽)/成员信息/负载/锁定。"""
+def _beijing_time(value):
+    # 数据库使用无时区 UTC，Excel 的日期单元格也不能携带时区。
+    return (value + timedelta(hours=8)).replace(microsecond=0) if value else None
+
+
+def _append_row(sheet, values):
+    cells = []
+    # 用户输入（包括以等号开头的团队名、密码和附件名）始终作为文本写入。
+    for value in values:
+        cell = WriteOnlyCell(sheet, value=value)
+        if isinstance(cell.value, str):
+            cell.data_type = "s"
+            cell.alignment = Alignment(wrap_text=True, vertical="center")
+        elif cell.is_date:
+            cell.number_format = "yyyy-mm-dd hh:mm:ss"
+        cells.append(cell)
+    sheet.append(cells)
+
+
+def _format_sheet(sheet, widths):
+    fill = PatternFill("solid", fgColor="23558C")
+    font = Font(color="FFFFFF", bold=True)
+    for i, (cell, width) in enumerate(zip(sheet[1], widths), start=1):
+        cell.fill = fill
+        cell.font = font
+        sheet.column_dimensions[get_column_letter(i)].width = width
+    sheet.freeze_panes = "B2"
+    sheet.auto_filter.ref = sheet.dimensions
+
+
+def export_users(rows, *, progress_only=False) -> bytes:
+    """每个未删除团队只占一行，单独导出进度时不生成账号工作表。"""
     wb = Workbook()
-    ws = wb.active
-    ws.title = "账号密码"
-    ws.append(EXPORT_HEADERS)
-    for u in users:
-        ws.append([
-            u.username,
-            u.role,
-            u.real_name or "",
-            u.student_id or "",
-            u.email or "",
-            _export_password(u),
-            json.dumps(u.member_names or [], ensure_ascii=False),
-            json.dumps(u.member_student_ids or [], ensure_ascii=False),
-            u.current_pending_count,
-            u.total_completed_count,
-            _to_bool_locked(u.locked_until),
-        ])
-    head_fill = PatternFill("solid", fgColor="C00000")
-    head_font = Font(color="FFFFFF", bold=True)
-    for cell in ws[1]:
-        cell.fill = head_fill
-        cell.font = head_font
-    for i, w in enumerate((16, 14, 16, 12, 24, 20, 30, 30, 12, 12, 10), start=1):
-        ws.column_dimensions[get_column_letter(i)].width = w
-    ws.freeze_panes = "A2"
+    if progress_only:
+        progress = wb.active
+    else:
+        users = wb.active
+        users.title = "全部用户信息"
+        users.append(EXPORT_HEADERS)
+        progress = wb.create_sheet()
+    progress.title = "团队提交进度"
+    progress.append(["团队名称", *PROGRESS_HEADERS])
+    for user, latest in rows:
+        state = [None] * len(PROGRESS_HEADERS)
+        if user.role == "team":
+            if latest:
+                state = [
+                    STATUS_LABELS.get(latest.status, latest.status),
+                    latest.id, latest.submit_round, _beijing_time(latest.created_at),
+                ]
+            else:
+                state[0] = "未提交"
+            _append_row(progress, [user.real_name, *state])
+        if not progress_only:
+            _append_row(users, [
+                user.username, user.role, user.real_name, user.student_id, user.email,
+                _export_password(user),
+                json.dumps(user.member_names_raw or user.member_names or [], ensure_ascii=False),
+                json.dumps(user.member_student_ids or [], ensure_ascii=False),
+                user.current_pending_count, user.total_completed_count, _to_bool_locked(user.locked_until),
+                *state, latest.file_stored_name if latest else None, user.id,
+                user.timeout_count, user.system_forced_penalty, user.login_fail_count,
+                _beijing_time(user.locked_until),
+            ])
+
+    if not progress_only:
+        _format_sheet(users, (18, 15, 38, 16, 28, 24, 32, 36, 15, 15, 13, 18, 16, 13, 30, 36, 12, 14, 18, 18, 28))
+    _format_sheet(progress, (44, 18, 16, 13, 30))
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

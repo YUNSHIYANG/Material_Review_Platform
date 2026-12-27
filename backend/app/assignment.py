@@ -8,7 +8,7 @@
 from sqlalchemy.orm import Session
 
 from .audit import write_audit
-from .config_store import get_effective_pending_multiplier, get_effective_timeout
+from .config_store import get_effective_pending_multiplier, get_effective_timeout, get_first_review_count
 from .counters import incr_pending
 from .database import supports_row_lock
 from .email_service import (
@@ -60,7 +60,7 @@ def assigned_total(u: User) -> int:
 def pick_best(db: Session, users: list[User], n: int, excluded_ids: set[int] | None = None) -> list[User]:
     """四级优先级分配（参数倍数由超管前端配置）：
 
-    1) 候选过滤：待办数 < 平均待办数 * 倍数（默认 2）才参与本轮分配
+    1) 候选过滤：待办数 < 平均待办数 * 倍数（默认 2）者优先
     2) 按历史接单总量升序（接得越少越靠前）
     3) 总量持平时，待办数少者优先
     4) 仍并列则随机
@@ -73,13 +73,11 @@ def pick_best(db: Session, users: list[User], n: int, excluded_ids: set[int] | N
 
     avg = sum(u.current_pending_count for u in candidates) / len(candidates)
     threshold = avg * get_effective_pending_multiplier(db)
-    pool = [u for u in candidates if u.current_pending_count < threshold]
-    if not pool:
-        # 兜底：全部被阈值排除时退化为全量候选，避免无人可派
-        pool = candidates
+    # 先满足负载阈值，缺额从已通过回避检查的其余候选中补齐。
+    pool = candidates
 
     def key(u: User) -> tuple:
-        return (assigned_total(u), u.current_pending_count)
+        return (u.current_pending_count >= threshold, assigned_total(u), u.current_pending_count)
 
     pool.sort(key=key)
     result: list[User] = []
@@ -104,7 +102,9 @@ def _active_submissions(db: Session, submission_id: int) -> Submission:
 
 
 def assign_first_review(db: Session, submission: Submission, team: User) -> list[dict]:
-    """分配2名初审员；候选池不足2人 → 跳过初审进入终审并告警。返回邮件任务列表。"""
+    """按派发时配置分配初审员，回避后人数不足则跳过初审并告警。"""
+    required = get_first_review_count(db)
+    submission.first_review_required_count = required
     now = utcnow()
     timeout_h = get_effective_timeout(db)
     staffs = get_active_users(db, "staff")
@@ -112,14 +112,14 @@ def assign_first_review(db: Session, submission: Submission, team: User) -> list
     excluded_ids = {s.id for s in excluded}
     candidates = [s for s in staffs if s.id not in excluded_ids]
 
-    if len(candidates) < 2:
+    if len(candidates) < required:
         submission.first_review_skip_reason = "insufficient_staff"
         submission.deadline_calculated_at = add_hours(now, timeout_h)
         tasks = [build_insufficient_staff_alert(submission, candidates, excluded, [])]
         tasks += assign_admin_review(db, submission, now=now)
         return tasks
 
-    picks = pick_best(db, staffs, 2, excluded_ids)
+    picks = pick_best(db, candidates, required)
     submission.status = "first_reviewing"
     if submission.first_assigned_at is None:
         submission.first_assigned_at = now  # 仅写一次，永不覆盖
@@ -194,7 +194,7 @@ def assign_admin_review(db: Session, submission: Submission, now=None, old_admin
     ]
 
 
-def recommend_supplement_staff(db: Session, team: User, n: int = 2) -> list[int]:
+def recommend_supplement_staff(db: Session, team: User, n: int) -> list[int]:
     """超管补审时按双重排序算法推荐审核员（超管可覆盖）。"""
     staffs = [s for s in get_active_users(db, "staff") if not is_team_collision(s, team)]
     return [u.id for u in pick_best(db, staffs, n)]

@@ -7,13 +7,14 @@ from logging.handlers import RotatingFileHandler
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import get_settings
-from .database import Base, engine, get_db
+from .audit import client_meta
+from .database import engine, prepare_schema
 from .deps import TOKEN_COOKIE
-from .models import User
 from .routers import admin_router, auth, files, staff, super_admin, team
 from .timeout_scanner import start_scheduler
 
@@ -46,25 +47,11 @@ _setup_file_logging()
 
 settings = get_settings()
 
-EXEMPT_PATHS = {"/api/auth/login", "/api/auth/change-password", "/api/auth/me", "/health"}
-
-
-def _extract_token(request: Request) -> str:
-    auth = request.headers.get("Authorization", "")
-    if auth.startswith("Bearer "):
-        return auth[7:]
-    return request.cookies.get(TOKEN_COOKIE, "")
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if settings.auto_create_tables:
-        # 持久卷升级：先补齐旧表缺失列（create_all 不会给已有表加列），再建缺失的新表
-        from .database import sync_missing_columns
-
-        sync_missing_columns(engine, Base)
-        Base.metadata.create_all(bind=engine)
-        logger.info("数据表已就绪（auto_create_tables=True）")
+        prepare_schema(engine)
     if not settings.smtp_host:
         logger.warning(
             "SMTP_HOST 未配置：系统邮件将全部发送失败（记录为 failed 并进入重试队列）。"
@@ -78,41 +65,37 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins.split(",") if getattr(settings, "cors_origins", None) else ["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+if settings.cors_origins:
+    app.add_middleware(
+        CORSMiddleware, allow_origins=settings.allowed_origins, allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"],
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # 不向客户端回显请求体中的密码、令牌或其他字段原值。
+    return JSONResponse(status_code=422, content={"detail": "请求参数不完整或格式有误"})
 
 
 @app.middleware("http")
-async def enforce_first_login_password_change(request: Request, call_next):
-    """首次登录强制改密：未改密用户仅可访问登录/改密/我的信息接口。"""
-    path = request.url.path
-    if path in EXEMPT_PATHS or not path.startswith("/api/"):
+async def request_boundary(request: Request, call_next):
+    if settings.is_production:
+        if request.url.scheme != "https":
+            return JSONResponse(status_code=400, content={"detail": "请使用 HTTPS 访问正式平台"})
+    if request.url.path.startswith("/api/") and request.method not in {"GET", "HEAD", "OPTIONS"}:
+        origin = request.headers.get("origin")
+        browser = request.headers.get("X-Requested-With") == "ReviewPlatform"
+        bearer = request.headers.get("Authorization", "").startswith("Bearer ")
+        if TOKEN_COOKIE in request.cookies and not browser and not bearer:
+            return JSONResponse(status_code=403, content={"detail": "请从平台页面提交"})
+        if browser and origin and settings.is_production and origin != settings.site_base_url:
+            return JSONResponse(status_code=403, content={"detail": "请求来源与平台不一致"})
+    context = client_meta.set((request.client.host if request.client else None, request.headers.get("user-agent")))
+    try:
         return await call_next(request)
-    token = _extract_token(request)
-    if token:
-        try:
-            from .security import decode_access_token
-
-            payload = decode_access_token(token)
-            # 使用应用级 get_db 依赖（测试中会被 override 指向同一连接）
-            get_db_fn = request.app.dependency_overrides.get(get_db, get_db)
-            own_session = get_db_fn is get_db
-            db = next(get_db_fn())
-            try:
-                user = db.get(User, int(payload["sub"]))
-                if user and not user.is_deleted and user.password_changed_at is None:
-                    return JSONResponse(status_code=403, content={"detail": "NEED_PASSWORD_CHANGE"})
-            finally:
-                if own_session:
-                    db.close()
-        except Exception:
-            pass
-    return await call_next(request)
+    finally:
+        client_meta.reset(context)
 
 
 @app.get("/health")
@@ -138,7 +121,14 @@ async def cache_control_middleware(request: Request, call_next):
     带内容哈希的资源文件可长期缓存（immutable），哈希变化即视为新 URL。"""
     response = await call_next(request)
     path = request.url.path
-    if path.startswith("/assets/"):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["X-Frame-Options"] = "DENY"
+    if settings.is_production and request.url.scheme == "https":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    if path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    elif path.startswith("/assets/"):
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     elif path == "/" or path.endswith("index.html"):
         response.headers["Cache-Control"] = "no-cache"

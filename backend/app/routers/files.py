@@ -6,6 +6,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
+from ..audit import write_audit
 from ..database import get_db
 from ..deps import get_current_user
 from ..models import AdminReview, StaffReview, Submission, User
@@ -45,6 +46,8 @@ def download_file(submission_id: int, db: Session = Depends(get_db), user: User 
         else:
             raise HTTPException(status_code=403, detail="无权下载该文件")
 
+    write_audit(db, user.id, "DOWNLOAD_FILE", target_submission_id=sub.id, remark="已准许下载单个附件")
+    db.commit()
     return FileResponse(
         path,
         media_type="application/octet-stream",

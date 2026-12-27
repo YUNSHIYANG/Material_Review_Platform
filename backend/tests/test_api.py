@@ -12,6 +12,102 @@ def _login(client: TestClient, username: str, password: str):
     return client.post("/api/auth/login", json={"username": username, "password": password})
 
 
+def test_super_user_list_shows_latest_team_submission(client, db):
+    from datetime import datetime
+
+    from app.security import create_access_token
+
+    boss = make_user(db, "super_admin", username="manager")
+    team = make_user(db, "team", username="team_submitted")
+    empty = make_user(db, "team", username="team_empty")
+    other = make_user(db, "team", username="team_passed")
+    staff = make_user(db, "staff", username="staff_view")
+    same_time = datetime(2026, 8, 1, 10)
+    make_submission(db, team, status="rejected", created_at=same_time)
+    latest = make_submission(db, team, status="admin_reviewing", submit_round=2, created_at=same_time)
+    make_submission(db, other, status="passed")
+    db.commit()
+
+    def auth(user):
+        return {"Authorization": f"Bearer {create_access_token(db, user)}"}
+
+    def statuses(url):
+        response = client.get(url, headers=auth(boss))
+        assert response.status_code == 200
+        rows = response.json()
+        assert len(rows) == len({row["id"] for row in rows})
+        return {row["id"]: row["submission_status"] for row in rows}
+
+    assert statuses("/api/super/users") == {
+        boss.id: None, team.id: "admin_reviewing", empty.id: "not_submitted",
+        other.id: "passed", staff.id: None,
+    }
+    latest.status = "withdrawn"
+    db.commit()
+    assert statuses("/api/super/users?role=team") == {
+        team.id: "withdrawn", empty.id: "not_submitted", other.id: "passed",
+    }
+    assert statuses("/api/super/users?role=staff") == {staff.id: None}
+    assert client.get("/api/super/users", headers=auth(staff)).status_code == 403
+
+    import openpyxl
+
+    team.real_name = "=team"
+    empty.real_name = "未交团队"
+    other.real_name = "通过团队"
+    db.commit()
+    url = "/api/super/users/export"
+    assert client.post(url, headers=auth(staff), json={"password": "Passw0rd!x"}).status_code == 403
+    book = openpyxl.load_workbook(io.BytesIO(client.post(url, headers=auth(boss), json={"password": "Passw0rd!x"}).content))
+    data = list(book.active.values)
+    by_name = {row[0]: dict(zip(data[0], row)) for row in data[1:]}
+    assert by_name[team.username]["提交状态"] == "已撤回"
+    assert by_name[team.username]["最新工单ID"] == latest.id
+    assert by_name[team.username]["最新提交时间（北京时间）"] == datetime(2026, 8, 1, 18)
+    assert by_name[empty.username]["提交状态"] == "未提交"
+    assert by_name[other.username]["提交状态"] == "已通过"
+    assert by_name[staff.username]["提交状态"] is None
+    progress = openpyxl.load_workbook(io.BytesIO(client.post(url + "?scope=progress", headers=auth(boss), json={"password": ""}).content))
+    assert progress.sheetnames == ["团队提交进度"]
+    assert list(progress.active.values) == list(book["团队提交进度"].values)
+    assert progress.active.max_row == 4 and progress.active.max_column == 5
+    assert progress.active["A2"].data_type == "s"
+    assert progress.active.auto_filter.ref == "A1:E4"
+    assert "密码" not in next(progress.active.values)
+
+
+def test_todo_order_and_review_marker(client, db):
+    from datetime import datetime, timedelta
+
+    from app.models import StaffReview
+    from app.security import create_access_token
+
+    staff = make_user(db, "staff", username="staff_sort")
+    admin = make_user(db, "admin", username="admin_sort")
+    team = make_user(db, "team", username="team_sort")
+    moment = datetime(2026, 8, 1, 2, 3, 4, 123456)
+    latest = make_submission(db, team, status="admin_reviewing", assigned_admin_id=admin.id,
+                             created_at=moment + timedelta(hours=2), first_review_skip_reason="timeout")
+    oldest = make_submission(db, team, status="admin_reviewing", assigned_admin_id=admin.id, created_at=moment)
+    # 个人截止顺序故意与团队提交时间相反。
+    for i, sub in enumerate((latest, oldest)):
+        db.add(StaffReview(submission_id=sub.id, reviewer_id=staff.id, assigned_at=moment,
+                           personal_deadline=moment + timedelta(days=1+i)))
+    other = make_user(db, "staff", username="other_sort")
+    db.add(StaffReview(submission_id=oldest.id, reviewer_id=other.id, assigned_at=moment,
+                       personal_deadline=moment + timedelta(days=2), submitted_at=moment, result=True))
+    db.commit()
+    for user in (staff, admin):
+        h = {"Authorization": f"Bearer {create_access_token(db, user)}"}
+        path = f"/api/{user.role}/todos"
+        rows = client.get(path, headers=h).json()
+        assert [row["submission_id"] for row in rows] == [oldest.id, latest.id]
+        if user.role == "admin":
+            assert [row["first_review_marker"] for row in rows] == ["2026-08-01T02:03:04", "超时跳过"]
+        reverse = client.get(path + "?sort=desc", headers=h).json()
+        assert [row["submission_id"] for row in reverse] == [latest.id, oldest.id]
+
+
 def test_login_and_me(client, db):
     u = make_user(db, "staff", username="reviewer1", real_name="张三", student_id="S1", password_changed=True)
     db.commit()
@@ -33,16 +129,18 @@ def test_login_forced_password_change(client, db):
     assert resp.status_code == 200
     assert resp.json()["need_password_change"] is True
     headers = {"Authorization": f"Bearer {resp.json()['access_token']}"}
-    # 未改密时访问受保护接口被中间件拦截
+    # 未改密时由服务端鉴权依赖拦截
     r = client.get("/api/team/submissions", headers=headers)
     assert r.status_code == 403
     assert r.json()["detail"] == "NEED_PASSWORD_CHANGE"
-    # 修改密码后放行
+    # 修改密码后结束旧会话，使用新密码登录后放行
     r = client.post("/api/auth/change-password", headers=headers,
                     json={"old_password": "Passw0rd!x", "new_password": "NewPassw0rd!x"})
     assert r.status_code == 200
-    r = client.get("/api/team/submissions", headers=headers)
-    assert r.status_code == 200
+    assert client.get("/api/team/submissions", headers=headers).status_code == 401
+    assert u.plain_password is None
+    new_token = _login(client, "team1", "NewPassw0rd!x").json()["access_token"]
+    assert client.get("/api/team/submissions", headers={"Authorization": f"Bearer {new_token}"}).status_code == 200
 
 
 def test_login_lockout_after_five_failures(client, db):
@@ -230,6 +328,7 @@ def test_user_import_export_xlsx(client, db):
     assert r.status_code == 200, r.text
     data = r.json()
     assert data["created_count"] == 2
+    assert "temp_password" not in str(data["created"])
     assert len(data["errors"]) == 1  # bad_row 角色无效
 
     staff_imp = db.query(User).filter(User.username == "staff_imp").first()
@@ -240,7 +339,7 @@ def test_user_import_export_xlsx(client, db):
     assert team_imp.team_id == team_imp.id
 
     # 导出账密：包含明文密码
-    r = client.get("/api/super/users/export", headers=h)
+    r = client.post("/api/super/users/export", headers=h, json={"password": "Passw0rd!x"})
     assert r.status_code == 200, r.text
     out = openpyxl.load_workbook(io.BytesIO(r.content))
     rows = list(out.active.iter_rows(values_only=True))
@@ -248,13 +347,16 @@ def test_user_import_export_xlsx(client, db):
     pwd_idx = headers.index("密码")
     pwd_by_username = {row[0]: row[pwd_idx] for row in rows[1:]}
     assert pwd_by_username.get("staff_imp") == "Staff@1234"
+    assert pwd_by_username["team_imp"] == team_imp.plain_password and team_imp.plain_password
 
     # 用户自行修改密码后，导出必须屏蔽明文（仅初始密码可导出）
-    from app.utils import utcnow
-
-    staff_imp.password_changed_at = utcnow()
-    db.commit()
-    r = client.get("/api/super/users/export", headers=h)
+    login = _login(client, "staff_imp", "Staff@1234").json()
+    assert client.post("/api/auth/change-password",
+                       headers={"Authorization": "Bearer " + login["access_token"]},
+                       json={"old_password": "Staff@1234", "new_password": "Changed@1234"}).status_code == 200
+    db.refresh(staff_imp)
+    assert staff_imp.plain_password is None
+    r = client.post("/api/super/users/export", headers=h, json={"password": "Passw0rd!x"})
     assert r.status_code == 200, r.text
     rows2 = list(openpyxl.load_workbook(io.BytesIO(r.content)).active.iter_rows(values_only=True))
     pwd2 = {row[0]: row[rows2[0].index("密码")] for row in rows2[1:]}
@@ -387,7 +489,7 @@ def test_bulk_download_materials_zip(client, db):
 
     rb = _login(client, "bossDL", "Passw0rd!x")
     h = {"Authorization": f"Bearer {rb.json()['access_token']}"}
-    r = client.get("/api/super/submissions/download?status=passed", headers=h)
+    r = client.post("/api/super/submissions/download?status=passed", headers=h, json={"password": "Passw0rd!x"})
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "application/zip"
 
